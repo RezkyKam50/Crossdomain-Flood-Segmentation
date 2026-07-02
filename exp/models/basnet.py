@@ -386,7 +386,7 @@ class BASNet(nn.Module):
 
     def forward(self, s1_img, s2_img, dem, pw):
 
-        hx = torch.cat(s1_img, s2_img)
+        hx = torch.cat([s1_img, s2_img], dim=1)
 
         ## -------------Encoder-------------
         hx = self.inconv(hx)
