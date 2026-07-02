@@ -163,8 +163,8 @@ class Resnet50UNet(nn.Module):
 
     def forward(self, s1_img, s2_img, dem, pw):
 
-        in_img = torch.cat([s1_img, pw]) # 2 + 1
-        in_inf = torch.cat([s1_img, dem]) # 2 + 1
+        in_img = torch.cat([s1_img, pw], dim=1) # 2 + 1
+        in_inf = torch.cat([s1_img, dem], dim=1) # 2 + 1
 
         f11, f12, f13, f14 = self.encoder1(in_img)
         f21, f22, f23, f24 = self.encoder2(in_inf)
