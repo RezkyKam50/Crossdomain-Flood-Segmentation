@@ -550,14 +550,14 @@ def main(args):
             #     align_modality=True,
             #     bott_attn=True
             # )
-            "UNet_Optical": UNet(
-                in_channels=6,
-                out_channels=2
-            ),
-            "BASNet_OpticalSAR": BASNet(
-                n_channels=8,
-                n_classes=2
-            ),
+            # "UNet_Optical": UNet(
+            #     in_channels=6,
+            #     out_channels=2
+            # ),
+            # "BASNet_OpticalSAR": BASNet(
+            #     n_channels=8,
+            #     n_classes=2
+            # ),
             "AttentiveNetwork_SARDEMPW": Resnet50UNet(
                 n_classes=2,
                 in_channels_img=3,
