@@ -20,8 +20,7 @@ from utils.testing import computeIOU, computeAccuracy, computeMetrics
 from utils.customloss import DiceLoss, DiceLoss2 
 from segmentation_models_pytorch.losses import FocalLoss, LovaszLoss, JaccardLoss, TverskyLoss
 from torch.amp import autocast, GradScaler
-
-from peft import LoraConfig, get_peft_model
+ 
 from data_loading.sen1floods11 import get_loader
 import json
 
