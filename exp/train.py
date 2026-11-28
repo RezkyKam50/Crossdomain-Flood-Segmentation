@@ -6,9 +6,9 @@ import torch.nn.functional as F
 import torch.nn as nn
 
 # modules for U-Prithvi and Unet
-from models.u_net import UNet
-from models.prithvi_segmenter import PritviSegmenter
-from models.prithvi_unet import PrithviUNet 
+from models.prithvi.u_net import UNet
+from models.prithvi.prithvi_segmenter import PritviSegmenter
+from models.prithvi.prithvi_unet import PrithviUNet 
 
 import os
 from tqdm import tqdm
@@ -30,6 +30,8 @@ import pandas as pd
 
 import random
 
+DEFAULT_SEEDS = [124, 12, 48, 4, 112]
+
 class DatasetType(Enum):
     TRAIN = 'train'
     VALID = 'valid'
@@ -48,7 +50,8 @@ def parse_arguments():
     parser.add_argument('--data_path', type=str, default='./datasets/sen1floods11_v1.1', help='Path to the data directory.')
     parser.add_argument('--version', type=str, default='RUN1', help='Experiment version')
     parser.add_argument('--batch_size', type=int, default=4, help='Batch size for training.')
-    parser.add_argument('--torch_seed', type=int, default=124, help='Random seed for reproducibility.')
+    parser.add_argument('--torch_seed', type=int, default=124, help='Random seed (overwritten per run by --seeds).')
+    parser.add_argument('--seeds', type=int, nargs='+', default=DEFAULT_SEEDS, help='Seeds each model is trained on; metrics are aggregated across them.')
 
     parser.add_argument('--tv_alpha', type=float, default=0.3, help='Alpha for tversky.')
     parser.add_argument('--tv_beta', type=float, default=0.7, help='Beta for tversky.')
@@ -80,6 +83,41 @@ def get_total_parameters(model):
     return sum(p.numel() for p in model.parameters())
 
 
+def set_seed(seed):
+    random.seed(seed)
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+
+
+def to_float_dict(d):
+    return {k: float(v) for k, v in d.items()}
+
+
+def aggregate_metrics(list_of_dicts):
+    """
+    Aggregate a list of flat {metric: value} dicts (one per seed) into
+    {metric: {mean, variance, std, per_seed}}.
+    Variance is the sample variance (ddof=1) across seeds.
+    """
+    if not list_of_dicts or any(d is None for d in list_of_dicts):
+        return None
+    aggregated = {}
+    for key in list_of_dicts[0].keys():
+        vals = np.array([d[key] for d in list_of_dicts], dtype=float)
+        var = float(np.var(vals, ddof=1)) if len(vals) > 1 else 0.0
+        aggregated[key] = {
+            'mean': float(np.mean(vals)),
+            'variance': var,
+            'std': float(np.sqrt(var)),
+            'per_seed': vals.tolist(),
+        }
+    return aggregated
+
+
 def save_features(features, masks, outputs, epoch, batch_idx, model_name, args):
     
     dir = "./logs/"
@@ -98,6 +136,7 @@ def save_features(features, masks, outputs, epoch, batch_idx, model_name, args):
             'batch': batch_idx,
             'sample_in_batch': i,
             'model': model_name,
+            'seed': args.torch_seed,
             'true_label_mean': masks[i].float().mean().item(),   
             'pred_label_mean': preds[i].float().mean().item(),   
             'true_flood_pixels': masks[i].sum().item(),
@@ -138,18 +177,6 @@ def train_model(model, model_name ,loader, optimizer, criterion, epoch, device, 
         with autocast(device_type=str(device).split(':')[0], enabled=scaler is not None, dtype=torch.bfloat16):
             outputs = model(imgs)
     
-            if epoch % 2 == 0:
-                features = model.forward_features(imgs) 
-                save_features(
-                    features=features,
-                    masks=masks,
-                    outputs=outputs,
-                    epoch=epoch,
-                    batch_idx=batch_idx,
-                    model_name=model_name,
-                    args=args
-                )
-
             targets = masks.squeeze(1)
             loss = criterion(outputs, targets.long())
          
@@ -258,7 +285,7 @@ def test(model, loader, criterion, device):
 
 def train_single_model(model_name, model, train_loader, valid_loader, test_loader, bolivia_loader, args, device, base_log_dir):
     logger.info(f"\n{'='*80}")
-    logger.info(f"Training {model_name}")
+    logger.info(f"Training {model_name} (seed {args.torch_seed})")
     logger.info(f"{'='*80}")
     
     model_log_dir = os.path.join(base_log_dir, model_name)
@@ -278,8 +305,6 @@ def train_single_model(model_name, model, train_loader, valid_loader, test_loade
 
     if args.loss_func == 'diceloss':
         criterion = DiceLoss(device=device)
-    elif args.loss_func == 'dl2':
-        criterion = DiceLoss2(device=device, epsilon=1e-7)
     elif args.loss_func == 'bce':
         criterion = nn.CrossEntropyLoss(weight=torch.tensor([args.wce_zero, args.wce_one], device=device), ignore_index=255)
     elif args.loss_func == 'focal':
@@ -299,6 +324,7 @@ def train_single_model(model_name, model, train_loader, valid_loader, test_loade
         'train_losses': [], 'train_accs': [], 'train_ious': [],
         'std_losses': [], 'std_accs': [], 'std_ious': []
     }
+
     
     if model_name in attention_based_model and args.prithvi_finetune_ratio is not None:
         model.change_prithvi_trainability(False)
@@ -427,9 +453,14 @@ def train_single_model(model_name, model, train_loader, valid_loader, test_loade
     
     logger.info(f"\n{model_name} - Final Evaluation")
     
+    # Final validation metrics of the finished model (same protocol as test/bolivia)
+    valid_metrics = test(model, valid_loader, criterion, device)
     test_metrics = test(model, test_loader, criterion, device)
     bolivia_metrics = test(model, bolivia_loader, criterion, device)
     
+    logger.info(f"Valid Set - Avg IOU: {valid_metrics['Avg_IOU']:.4f} (±{valid_metrics['std_Avg_IOU']:.4f}), "
+               f"Avg ACC: {valid_metrics['Avg_ACC']:.4f} (±{valid_metrics['std_Avg_ACC']:.4f}), "
+               f"Loss: {valid_metrics['Loss']:.4f} (±{valid_metrics['std_Loss']:.4f})")
     logger.info(f"Test Set - Avg IOU: {test_metrics['Avg_IOU']:.4f} (±{test_metrics['std_Avg_IOU']:.4f}), "
                f"Avg ACC: {test_metrics['Avg_ACC']:.4f} (±{test_metrics['std_Avg_ACC']:.4f}), "
                f"Loss: {test_metrics['Loss']:.4f} (±{test_metrics['std_Loss']:.4f})")
@@ -443,148 +474,149 @@ def train_single_model(model_name, model, train_loader, valid_loader, test_loade
     
     return {
         'model_name': model_name,
+        'seed': args.torch_seed,
         'num_trainable_params': num_params,
         'num_total_params': num_params_total,
         'params_phase_1': num_params_phase_1,
         'params_phase_2': num_params_phase_2,
         'phase_1_training_summary': phase_1_summary,
         'phase_2_training_summary': phase_2_summary,
-        'test_metrics': {k: float(v) for k, v in test_metrics.items()},
-        'bolivia_metrics': {k: float(v) for k, v in bolivia_metrics.items()}
+        'validation_metrics': to_float_dict(valid_metrics),
+        'test_metrics': to_float_dict(test_metrics),
+        'bolivia_metrics': to_float_dict(bolivia_metrics)
     }
 
-def get_for_lora(model, model_name):
-    if model_name in ['prithvi2.0_300M', 'prithvi2.0_unet_300M', 'prithvi2.0_600M', 'prithvi2.0_unet_600M']:
-        lora_config = LoraConfig(
-            r=32,   
-            lora_alpha=64,  
-            target_modules = [
-                "attn.qkv",
-                "attn.proj",
-                "mlp.fc1", 
-                "mlp.fc2",
-                "decoder_embed",
-                "decoder_pred",
-            ],
-            # lora_dropout=0.1,
-            bias="none",
-            use_dora=True, 
-            task_type=None
+
+def build_model(model_name, args, device):
+    """Create a freshly initialised model (called once per seed)."""
+    if model_name == 'unet':
+        return UNet(
+            in_channels=args.in_channels, 
+            out_channels=args.num_classes, 
+            unet_encoder_size=args.unet_out_channels
         )
-        logger.info(f"DoRA Applied to {model_name}")
-        model = get_peft_model(model, lora_config)
+    if model_name == 'prithvi':
+        return PritviSegmenter(
+            weights_path='./Prithvi_EO_V1_100M/Prithvi_EO_V1_100M.pt', 
+            device=device, 
+            output_channels=args.num_classes, 
+            prithvi_encoder_size=args.prithvi_out_channels
+        )
+    if model_name == 'prithvi_unet':
+        return PrithviUNet(
+            in_channels=args.in_channels, 
+            out_channels=args.num_classes, 
+            weights_path='./Prithvi_EO_V1_100M/Prithvi_EO_V1_100M.pt', 
+            device=device, 
+            prithvi_encoder_size=args.prithvi_out_channels, 
+            unet_encoder_size=args.unet_out_channels, 
+            combine_method=args.combine_func, 
+            dropout_prob=args.random_dropout_prob
+        )
+    raise ValueError(f"Unknown model name: {model_name}")
 
-        model.train()
-        
-        model.print_trainable_parameters()
 
-    else:
-        model = model
+def aggregate_seed_results(model_name, seed_results, seeds):
+    """Combine the per-seed results of one model into a single JSON-ready dict."""
+    first = seed_results[0]
+    phase_2_available = all(r['phase_2_training_summary'] is not None for r in seed_results)
 
-    return model
+    return {
+        'model_name': model_name,
+        'seeds': seeds,
+        'num_seeds': len(seeds),
+        'variance_type': 'sample variance (ddof=1) across seeds',
+        'num_trainable_params': first['num_trainable_params'],
+        'num_total_params': first['num_total_params'],
+        'params_phase_1': first['params_phase_1'],
+        'params_phase_2': first['params_phase_2'],
+        'aggregate': {
+            'phase_1_training_summary': aggregate_metrics([r['phase_1_training_summary'] for r in seed_results]),
+            'phase_2_training_summary': aggregate_metrics([r['phase_2_training_summary'] for r in seed_results]) if phase_2_available else None,
+            'validation_metrics': aggregate_metrics([r['validation_metrics'] for r in seed_results]),
+            'test_metrics': aggregate_metrics([r['test_metrics'] for r in seed_results]),
+            'bolivia_metrics': aggregate_metrics([r['bolivia_metrics'] for r in seed_results]),
+        },
+        'per_seed': seed_results,
+    }
+
 
 def main(args):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     device = torch.device('mps') if torch.backends.mps.is_available() else device
     logger.info(f'Using device: {device}')
 
+    seeds = list(args.seeds)
+    seeds_tag = '-'.join(str(s) for s in seeds)
+
     if args.loss_func == "tversky":
-        base_log_dir = f'./logs/Bolivia_{args.epochs}E_{args.loss_func.upper()}_A{args.tv_alpha}_B{args.tv_beta}_G{args.tv_gamma}_E{args.epochs}_seed_{args.torch_seed}'
+        base_log_dir = f'./logs/{args.version}/Bolivia_{args.epochs}E_{args.loss_func.upper()}_A{args.tv_alpha}_B{args.tv_beta}_G{args.tv_gamma}_E{args.epochs}_seeds_{seeds_tag}'
     elif args.loss_func == "bce":
-        base_log_dir = f'./logs/Bolivia_{args.epochs}E_{args.loss_func.upper()}_Z{args.wce_zero}_O{args.wce_one}_E{args.epochs}_seed_{args.torch_seed}'
+        base_log_dir = f'./logs/{args.version}/Bolivia_{args.epochs}E_{args.loss_func.upper()}_Z{args.wce_zero}_O{args.wce_one}_E{args.epochs}_seeds_{seeds_tag}'
     else:
-        base_log_dir = f'./logs/Bolivia_{args.epochs}E_{args.loss_func.upper()}_{args.version}_seed_{args.torch_seed}'
+        base_log_dir = f'./logs/{args.version}/Bolivia_{args.epochs}E_{args.loss_func.upper()}_{args.version}_seeds_{seeds_tag}'
 
     os.makedirs(base_log_dir, exist_ok=True)
     
     args.num_classes = 2
     args.in_channels = 6
 
-    random.seed(args.torch_seed)
-    torch.manual_seed(args.torch_seed)
-    np.random.seed(args.torch_seed)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = False
-
-    logger.info("Loading datasets...")
-    train_loader = get_loader(args.data_path, DatasetType.TRAIN.value, args)
-    valid_loader = get_loader(args.data_path, DatasetType.VALID.value, args)
-    test_loader = get_loader(args.data_path, DatasetType.TEST.value, args)
-    bolivia_loader = get_loader(args.data_path, DatasetType.BOLIVIA.value, args)
-    
     if args.prithvi_finetune_ratio == 0:
         args.prithvi_finetune_ratio = None
 
-    models = {
-        'unet': UNet(
-            in_channels=args.in_channels, 
-            out_channels=args.num_classes, 
-            unet_encoder_size=args.unet_out_channels
-        ),
-        'prithvi': PritviSegmenter(
-            weights_path='./prithvi/Prithvi_EO_V1_100M.pt', 
-            device=device, 
-            output_channels=args.num_classes, 
-            prithvi_encoder_size=args.prithvi_out_channels
-        ),
-        'prithvi_unet': PrithviUNet(
-            in_channels=args.in_channels, 
-            out_channels=args.num_classes, 
-            weights_path='./prithvi/Prithvi_EO_V1_100M.pt', 
-            device=device, 
-            prithvi_encoder_size=args.prithvi_out_channels, 
-            unet_encoder_size=args.unet_out_channels, 
-            combine_method=args.combine_func, 
-            dropout_prob=args.random_dropout_prob
-        ),
-        # 'prithvi2.0_300M': PritviSegmenter(
-        #     weights_path='./prithvi20/Prithvi_EO_V2_300M.pt', 
-        #     device=device, 
-        #     output_channels=args.num_classes, 
-        #     prithvi_encoder_size=args.prithvi_out_channels,
-        #     trainable=True,
-        # ),
-        # 'prithvi2.0_unet_300M': PrithviUNet(
-        #     in_channels=args.in_channels, 
-        #     out_channels=args.num_classes, 
-        #     weights_path='./prithvi20/Prithvi_EO_V2_300M.pt', 
-        #     device=device, 
-        #     prithvi_encoder_size=args.prithvi_out_channels, 
-        #     unet_encoder_size=args.unet_out_channels, 
-        #     combine_method=args.combine_func, 
-        #     dropout_prob=args.random_dropout_prob
-        # )
-    }
+    all_model_names = ['unet', 'prithvi', 'prithvi_unet']
+    model_names = all_model_names if args.model_name is None else [args.model_name]
 
-    if args.model_name is None:
-        models = models
-    else:
-        models = {args.model_name: models[args.model_name]}   
-
-    logger.info(f"Model/s to be trained: {models}")
-    
+    logger.info(f"Model/s to be trained: {model_names}")
+    logger.info(f"Seeds: {seeds}")
 
     results = []
-    for model_name, model in models.items():
+    for model_name in model_names:
+        seed_results = []
 
-        model = get_for_lora(model, model_name)
-        # print(model)
-        model = model.to(device)
-        result = train_single_model(
-            model_name, model, train_loader, valid_loader, test_loader, bolivia_loader, 
-            args, device, base_log_dir
-        )
-        results.append(result)
-        
-        del model
-        torch.cuda.empty_cache() if torch.cuda.is_available() else None
+        for seed in seeds:
+            logger.info(f"\n{'#'*80}\n{model_name} - SEED {seed}\n{'#'*80}")
+
+            # Everything seed-dependent is (re)created per seed:
+            # RNG state, data loaders (shuffling) and model initialisation.
+            args.torch_seed = seed
+            set_seed(seed)
+
+            logger.info("Loading datasets...")
+            train_loader = get_loader(args.data_path, DatasetType.TRAIN.value, args)
+            valid_loader = get_loader(args.data_path, DatasetType.VALID.value, args)
+            test_loader = get_loader(args.data_path, DatasetType.TEST.value, args)
+            bolivia_loader = get_loader(args.data_path, DatasetType.BOLIVIA.value, args)
+
+            model = build_model(model_name, args, device).to(device)
+
+            seed_log_dir = os.path.join(base_log_dir, f'seed_{seed}')
+            os.makedirs(seed_log_dir, exist_ok=True)
+
+            result = train_single_model(
+                model_name, model, train_loader, valid_loader, test_loader, bolivia_loader,
+                args, device, seed_log_dir
+            )
+            seed_results.append(result)
+
+            del model
+            torch.cuda.empty_cache() if torch.cuda.is_available() else None
+
+        aggregated = aggregate_seed_results(model_name, seed_results, seeds)
+        results.append(aggregated)
+
+        for split in ['validation_metrics', 'test_metrics', 'bolivia_metrics']:
+            agg = aggregated['aggregate'][split]
+            logger.info(f"{model_name} [{split}] Avg_IOU: {agg['Avg_IOU']['mean']:.4f} "
+                        f"(var {agg['Avg_IOU']['variance']:.6f}), "
+                        f"Avg_ACC: {agg['Avg_ACC']['mean']:.4f} (var {agg['Avg_ACC']['variance']:.6f})")
     
     if args.loss_func == "tversky":
-        results_file = os.path.join(base_log_dir, f'{args.loss_func.upper()}_A{args.tv_alpha}_B{args.tv_beta}_G{args.tv_gamma}_E{args.epochs}_seed_{args.torch_seed}.json')
+        results_file = os.path.join(base_log_dir, f'{args.loss_func.upper()}_A{args.tv_alpha}_B{args.tv_beta}_G{args.tv_gamma}_E{args.epochs}_seeds_{seeds_tag}.json')
     elif args.loss_func == "bce":
-        results_file = os.path.join(base_log_dir, f'{args.loss_func.upper()}_Z{args.wce_zero}_O{args.wce_one}_E{args.epochs}_seed_{args.torch_seed}.json')
+        results_file = os.path.join(base_log_dir, f'{args.loss_func.upper()}_Z{args.wce_zero}_O{args.wce_one}_E{args.epochs}_seeds_{seeds_tag}.json')
     else:
-        results_file = os.path.join(base_log_dir, f'{args.loss_func.upper()}_e{args.epochs}_seed_{args.torch_seed}.json')
+        results_file = os.path.join(base_log_dir, f'{args.loss_func.upper()}_e{args.epochs}_seeds_{seeds_tag}.json')
 
     with open(results_file, 'w') as f:
         json.dump(results, f, indent=4, default=float)

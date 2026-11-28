@@ -17,6 +17,7 @@ def get_file_paths(txt_path, dataset_dir, image_dir):
                 if os.path.exists(path):
                     paths.append(path)
     return paths
+
 def calculate_s1_statistics(txt_path, dataset_dir, image_dir, used_bands=USED_BANDS):
     files = get_file_paths(txt_path, dataset_dir, image_dir)
     if not files:

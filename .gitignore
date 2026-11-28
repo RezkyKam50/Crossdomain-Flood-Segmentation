@@ -11,6 +11,7 @@ datasets/WorldFloodsv2
 output/
 *.csv
 *.pth
+Prithvi_EO_V1_100M
 *.pt
 prithvi
 prithvi20

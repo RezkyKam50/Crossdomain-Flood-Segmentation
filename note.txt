@@ -1,0 +1,14 @@
+# TODO: 
+'''
+- Report Val metrics.
+- 5 seeds runs (Table 3 - 8) > use known loss fn params.
+- Independent infer per/satellite for Timor datas (for clear conclusion), (Table 13 )
+'''
+
+'''
+Hardware specs:
+RTX 5070 (16gb VRAM)
+i7-14700K
+2x32GB 5200Mhz DIMM
+
+'''
