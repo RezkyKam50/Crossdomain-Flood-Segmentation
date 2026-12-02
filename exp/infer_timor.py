@@ -1,27 +1,56 @@
+#!/usr/bin/env python3
+"""
+Timor-Leste inference + Tables 7 / 8.
+
+Evaluates every model trained by train.py for the Table 3-6 experiment
+(5 losses x 3 models x 5 seeds = 75 checkpoints) on the Timor flood dataset and builds
+
+    Table 7: Timor IoU results       (Avg / Flood / Non-flood IoU)
+    Table 8: Timor accuracy results  (Avg / Flood / Non-flood Acc)
+
+For every checkpoint the confusion matrix is pooled over all clear, annotated Timor pixels
+(cloud and no-data pixels are excluded), and the metrics are computed from it. Each table cell is
+mean ± std over the seeds (sample std, ddof=1). The best mean per column is shown in bold.
+
+Checkpoints are read from (as written by train.py):
+    <logs_dir>/Bolivia_<E>E_<LOSS...>_seeds_<tag>/seed_<seed>/<model>/models/model_final.pt
+
+Usage:
+    python infer_timor.py                       # full run (resumes if results already exist)
+    python infer_timor.py --tables_only         # rebuild the tables from saved results, no inference
+    python infer_timor.py --aoi 05              # restrict to one AOI
+    python infer_timor.py --save_vis            # also save comparison images for one (loss, seed)
+
+Outputs (in --output_path):
+    timor_per_seed_results.json        every per-seed metric + confusion matrix (also used for --resume)
+    table7.(png|csv|md|tex), table8.(png|csv|md|tex)
+    timor_all_results_long.csv
+"""
 import os
 import sys
+import csv
+import glob
+import json
 import argparse
 import logging
-from enum import Enum
-import json
+
+import numpy as np
 import torch
 import rasterio
-from models.u_net import UNet
-from models.prithvi_segmenter import PritviSegmenter
-from models.prithvi_unet import PrithviUNet
-import torch
 from PIL import Image, ImageDraw, ImageFont
-import numpy as np
 from torchvision import transforms
-import torchvision.transforms.functional as F
-import random
+from tqdm import tqdm
 
-class DatasetType(Enum):
-    TRAIN = 'train'
-    VALID = 'valid'
-    TEST = 'test'
-    TIMOR = 'timor'
- 
+# train.py uses models.prithvi.*; older layouts used models.* directly
+try:
+    from models.prithvi.u_net import UNet
+    from models.prithvi.prithvi_segmenter import PritviSegmenter
+    from models.prithvi.prithvi_unet import PrithviUNet
+except ImportError:
+    from models.u_net import UNet
+    from models.prithvi_segmenter import PritviSegmenter
+    from models.prithvi_unet import PrithviUNet
+
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s [%(levelname)s] %(message)s',
@@ -29,38 +58,46 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+torch.manual_seed(124)
+
 NUM_CLASSES = 2
 IN_CHANNELS = 6
 
-models_paths = {
-    'unet': 'logs/Bolivia_100E_TVERSKY_A0.3_B0.7_G2.0_E100_seed_12/unet/models/model_final.pt',
-    'prithvi': 'logs/Bolivia_100E_TVERSKY_A0.3_B0.7_G2.0_E100_seed_124/prithvi/models/model_final.pt',
-    'prithvi_unet': './logs/Bolivia_100E_TVERSKY_A0.3_B0.7_G0.75_E100_seed_48/prithvi_unet/models/model_final.pt',
+# (loss_func value used in train.py, label in the table)
+LOSSES = [
+    ("bce", "WCE"),
+    ("diceloss", "Dice"),
+    ("focal", "Focal"),
+    ("tversky", "Tversky"),
+    ("lovasz", "Lovasz"),
+]
+MODELS = [
+    ("unet", "U-Net"),
+    ("prithvi", "Prithvi"),
+    ("prithvi_unet", "Prithvi U-Net"),
+]
+IOU_METRICS = [("Avg_IOU", "Avg IoU"), ("IOU_floods", "Flood IoU"), ("IOU_non_floods", "Non-flood IoU")]
+ACC_METRICS = [("Avg_ACC", "Avg Acc"), ("ACC_floods", "Flood Acc"), ("ACC_non_floods", "Non-flood Acc")]
+TABLES = {
+    7: dict(metrics=IOU_METRICS, caption="Table 7: Timor-Leste IoU results."),
+    8: dict(metrics=ACC_METRICS, caption="Table 8: Timor-Leste accuracy results."),
 }
-
-torch.manual_seed(124)
+METRIC_KEYS = ['IOU_floods', 'IOU_non_floods', 'Avg_IOU', 'ACC_floods', 'ACC_non_floods', 'Avg_ACC']
 
 # Ground Truth Specification:
-# Band 0 (Cloud/Validity Mask):
-#   0 -> Ignore (no-data)
-#   1 -> Valid clear land (Non-Flood)
-#   2 -> Cloud
-# Band 1 (Flood Annotation):
-#   0 -> Ignore (no-data)
-#   1 -> Non-Flood
-#   2 -> Flood
-
-USED_BANDS = (1,2,3,8,11,12)
+# Band 0 (Cloud/Validity Mask):  0 -> Ignore (no-data), 1 -> Valid clear land, 2 -> Cloud
+# Band 1 (Flood Annotation):     0 -> Ignore (no-data), 1 -> Non-Flood,        2 -> Flood
 
 # means and std from sen1floods11
-MEANS = [0.14245495, 0.13921481, 0.12434631, 0.31420089, 0.20743526,0.12046503]
-STDS = [0.04036231, 0.04186983, 0.05267646, 0.0822221 , 0.06834774, 0.05294205]
+MEANS = [0.14245495, 0.13921481, 0.12434631, 0.31420089, 0.20743526, 0.12046503]
+STDS = [0.04036231, 0.04186983, 0.05267646, 0.0822221, 0.06834774, 0.05294205]
 
 # means and std for timor (welfords online algorithm)
 # MEANS = [1478.32529030, 1242.15067974, 1182.46893299, 2522.65887867, 12.16115611, 1769.97315294]
 # STDS  = [749.55484295, 827.16092973, 828.88616174, 1142.21153924, 13.36843455, 967.22151682]
 
 INPUT_SIZE = 224
+
 
 def processTestIm(img, bands):
     img = img[bands, :, :].astype(np.float32)
@@ -71,133 +108,102 @@ def processTestIm(img, bands):
 
 
 def parse_arguments():
-    parser = argparse.ArgumentParser(description='Perform inference on Timor flood dataset')
-    parser.add_argument('--data_path', type=str, default='./datasets/Timor_ML4FLood', 
-                        help='Path to the Timor data directory.')
-    parser.add_argument('--output_path', type=str, default='./outputs/timor_results', 
-                        help='Path to save the segmented images.')
-    parser.add_argument('--bands', type=list, default=[1,2,3,8,11,12], 
-                        help='Bands indices that need to be used for segmentation. Model trained on 6 bands (B, G, R, NIR, SWIR1, SWIR2).')
-    parser.add_argument('--model_type', type=str, default='prithvi_unet', 
-                        help='Model to use for segmentation (unet, prithvi_unet, prithvi)')
-    parser.add_argument('--weights_path', type=str, default='./prithvi/Prithvi_100M.pt', 
-                        help='Path to the weights file for Prithvi models.')
-    parser.add_argument('--aoi', type=str, default='all', 
-                        help='Which AOI to process: all, 01, 02, 03, 05, 07')
-    return parser.parse_args()
+    p = argparse.ArgumentParser(description='Timor inference over all trained models -> Tables 7 and 8')
+    p.add_argument('--data_path', type=str, default='./datasets/Timor_ML4FLood', help='Path to the Timor data directory.')
+    p.add_argument('--output_path', type=str, default='./outputs/timor_results', help='Where results/tables are saved.')
+    p.add_argument('--bands', type=int, nargs='+', default=[1, 2, 3, 8, 11, 12],
+                   help='Band indices used for segmentation (B, G, R, NIR, SWIR1, SWIR2).')
+    p.add_argument('--weights_path', type=str, default='./Prithvi_EO_V1_100M/Prithvi_EO_V1_100M.pt',
+                   help='Prithvi pretrained weights (same file train.py uses).')
+    p.add_argument('--aoi', type=str, default='all', help='Which AOI to process: all, 01, 02, 03, 05, 07')
+
+    # Which trained models to evaluate (must match the train.py runs)
+    p.add_argument('--version', type=str, default='Table_3_4_5_6', help='--version used for the train.py runs.')
+    p.add_argument('--logs_dir', type=str, default=None, help='Default: ./logs/<version>')
+    p.add_argument('--epochs', type=int, default=100)
+    p.add_argument('--seeds', type=int, nargs='+', default=[12, 21, 48, 80, 124])
+    p.add_argument('--tv_alpha', type=float, default=0.3)
+    p.add_argument('--tv_beta', type=float, default=0.7)
+    p.add_argument('--tv_gamma', type=float, default=1.33)
+    p.add_argument('--wce_zero', type=float, default=0.7)
+    p.add_argument('--wce_one', type=float, default=0.3)
+    p.add_argument('--losses', type=str, nargs='+', default=[k for k, _ in LOSSES], choices=[k for k, _ in LOSSES])
+    p.add_argument('--models', type=str, nargs='+', default=[k for k, _ in MODELS], choices=[k for k, _ in MODELS])
+
+    # Run control
+    p.add_argument('--no_cache', action='store_true', help='Re-read rasters for every checkpoint instead of keeping them in RAM.')
+    p.add_argument('--fresh', action='store_true', help='Ignore previously saved results instead of resuming.')
+    p.add_argument('--tables_only', action='store_true', help='Skip inference; rebuild tables from saved results.')
+    p.add_argument('--dpi', type=int, default=200)
+
+    # Optional comparison images (one loss / one seed, all three models)
+    p.add_argument('--save_vis', action='store_true', help='Also save per-image comparison PNGs for --vis_loss / --vis_seed.')
+    p.add_argument('--vis_loss', type=str, default='tversky', choices=[k for k, _ in LOSSES])
+    p.add_argument('--vis_seed', type=int, default=124)
+
+    args = p.parse_args()
+    if args.logs_dir is None:
+        args.logs_dir = f'./logs/{args.version}'
+    return args
 
 
+# --------------------------------------------------------------------------- metrics
 def accumulate_confusion_matrix(prediction, ground_truth):
     """
-    Accumulate confusion matrix values. Cloud pixels (band0 == 2) are excluded
-    from metrics — only clear, valid pixels (band0 == 1, band1 != 0) are counted.
+    Confusion matrix on clear, annotated pixels only (band0 == 1 and band1 != 0).
+    Cloud pixels (band0 == 2) are excluded from all metrics.
     """
     prediction = prediction.squeeze()
     ground_truth = ground_truth.squeeze()
-     
+
     if len(ground_truth.shape) != 3 or ground_truth.shape[0] != 2:
         raise ValueError(f"Expected ground truth shape (2, H, W), got {ground_truth.shape}")
-    
+
     band0 = ground_truth[0].astype(np.int32)  # Validity: 0=Ignore, 1=Valid, 2=Cloud
     band1 = ground_truth[1].astype(np.int32)  # Flood: 0=Ignore, 1=Non-Flood, 2=Flood
-    
-    # Only clear land pixels with valid annotation — clouds are excluded here
+
     valid_mask = (band0 == 1) & (band1 != 0)
     valid_count = np.sum(valid_mask)
-    
     if valid_count == 0:
         return {'TP': 0, 'FP': 0, 'TN': 0, 'FN': 0, 'valid_pixels': 0}
-      
+
     gt_binary = np.zeros_like(band1)
-    gt_binary[band1 == 1] = 0  
-    gt_binary[band1 == 2] = 1  
-    
+    gt_binary[band1 == 1] = 0
+    gt_binary[band1 == 2] = 1
+
     pred_valid = prediction[valid_mask]
     gt_valid = gt_binary[valid_mask]
 
     TP = np.sum((pred_valid == 1) & (gt_valid == 1))
-    # FP: Predicted Flood (1), Actual Non-Flood (0)
     FP = np.sum((pred_valid == 1) & (gt_valid == 0))
-    # TN: Predicted Non-Flood (0), Actual Non-Flood (0)
     TN = np.sum((pred_valid == 0) & (gt_valid == 0))
-    # FN: Predicted Non-Flood (0), Actual Flood (1)
     FN = np.sum((pred_valid == 0) & (gt_valid == 1))
-    
-    return {
-        'TP': int(TP),
-        'FP': int(FP),
-        'TN': int(TN),
-        'FN': int(FN),
-        'valid_pixels': int(valid_count)
-    }
+
+    return {'TP': int(TP), 'FP': int(FP), 'TN': int(TN), 'FN': int(FN), 'valid_pixels': int(valid_count)}
 
 
-def count_prediction_pixels(prediction, ground_truth):
-    """
-    Count different pixel types in predictions including cloud predictions.
-    Cloud pixels are NOT included in flood/non_flood counts (metrics are clean),
-    but cloud_flood_pixels are counted separately for informational purposes.
-    
-    Returns:
-        dict with counts for flood, non-flood, cloud-flood, and valid pixels
-    """
-    prediction = prediction.squeeze()
-    ground_truth = ground_truth.squeeze()
-    
-    if len(ground_truth.shape) != 3 or ground_truth.shape[0] != 2:
-        raise ValueError(f"Expected ground truth shape (2, H, W), got {ground_truth.shape}")
-    
-    band0 = ground_truth[0].astype(np.int32)  # Cloud/Validity: 0=Ignore, 1=Valid, 2=Cloud
-    band1 = ground_truth[1].astype(np.int32)  # Flood: 0=Ignore, 1=Non-Flood, 2=Flood
-    
-    # Valid mask (clear land with annotation) — clouds excluded from metrics
-    valid_mask = (band0 == 1) & (band1 != 0)
-    
-    # Cloud mask (informational only, not used in metrics)
-    cloud_mask = (band0 == 2)
-    
-    # Count predictions on valid (non-cloud) pixels only
-    flood_pixels = np.sum((prediction == 1) & valid_mask)
-    non_flood_pixels = np.sum((prediction == 0) & valid_mask)
-    
-    # Count flood predictions on cloud pixels (informational, excluded from metrics)
-    cloud_flood_pixels = np.sum((prediction == 1) & cloud_mask)
-    
-    # Total valid pixels processed (non-cloud)
-    valid_pixels_processed = np.sum(valid_mask)
-    
-    return {
-        'flood_pixels': int(flood_pixels),
-        'non_flood_pixels': int(non_flood_pixels),
-        'cloud_flood_pixels': int(cloud_flood_pixels),
-        'valid_pixels_processed': int(valid_pixels_processed)
-    }
+def calculate_metrics_from_confusion(m):
+    TP, FP, TN, FN = m['TP'], m['FP'], m['TN'], m['FN']
 
-
-def calculate_metrics_from_confusion(metrics_dict):
-    TP = metrics_dict['TP']
-    FP = metrics_dict['FP']
-    TN = metrics_dict['TN']
-    FN = metrics_dict['FN']
-     
     IOU_floods = TP / (TP + FN + FP) if (TP + FN + FP) > 0 else 0
     IOU_non_floods = TN / (TN + FP + FN) if (TN + FP + FN) > 0 else 0
     Avg_IOU = (IOU_floods + IOU_non_floods) / 2
-     
+
     ACC_floods = TP / (TP + FN) if (TP + FN) > 0 else 0
     ACC_non_floods = TN / (TN + FP) if (TN + FP) > 0 else 0
     Avg_ACC = (ACC_floods + ACC_non_floods) / 2
-    
+
     return {
         'IOU_floods': IOU_floods,
         'IOU_non_floods': IOU_non_floods,
         'Avg_IOU': Avg_IOU,
         'ACC_floods': ACC_floods,
         'ACC_non_floods': ACC_non_floods,
-        'Avg_ACC': Avg_ACC
+        'Avg_ACC': Avg_ACC,
     }
 
 
+# --------------------------------------------------------------------------- visualisation helpers
 PERCENTILES = (0.1, 99.9)
 
 
@@ -210,34 +216,21 @@ def enhance_input_for_visualization(image):
     return image.astype(np.uint8)
 
 
-# Color constants for cloud prediction highlighting
-CLOUD_COLOR_MODEL1 = (255, 165, 0)    # Orange  — model1 (the "good"  / first model) predicts flood on cloud
-CLOUD_COLOR_MODEL2 = (0, 220, 220)    # Cyan    — model2 (the "bad" / second model) predicts flood on cloud
+CLOUD_COLOR_MODEL1 = (255, 165, 0)    # Orange: model1 predicts flood on cloud
+CLOUD_COLOR_MODEL2 = (0, 220, 220)    # Cyan:   model2 predicts flood on cloud
 
 
 def get_2_models_visualization(good, bad, gt):
     """
-    Build a comparison image for two models.
-
-    Color scheme (priority: cloud overlays are applied last so they are always visible):
-      White  (255,255,255) — both models correct (predicted flood on actual flood / non-flood on non-flood)
-      Gray   (128,128,128) — no-data / ignore region
-      Blue   (100,100,255) — both models wrong
-      Red    (255,100,100) — model1 (good) correct only
-      Green  (  0,255,  0) — model2 (bad)  correct only
-      Orange (255,165,  0) — model1 (good) predicts flood on cloud pixel   [new]
-      Cyan   (  0,220,220) — model2 (bad)  predicts flood on cloud pixel   [new]
-
-    Cloud pixels are excluded from metric computation; they are only shown
-    here for visual reference.
+    White: both correct | Gray: no-data | Blue: both wrong | Red: model1 correct only |
+    Green: model2 correct only | Orange/Cyan: model1/model2 flood prediction on cloud (excluded from metrics).
     """
     good, bad = good.squeeze(), bad.squeeze()
     gt = gt.squeeze()
 
-    # Parse ground-truth bands
     if len(gt.shape) == 3:
-        band0 = gt[0].astype(np.int32)   # 0=Ignore, 1=Valid, 2=Cloud
-        band1 = gt[1].astype(np.int32)   # 0=Ignore, 1=Non-Flood, 2=Flood
+        band0 = gt[0].astype(np.int32)
+        band1 = gt[1].astype(np.int32)
         gt_binary = np.zeros_like(band1)
         gt_binary[band1 == 2] = 1
         no_data = (band0 != 1) | (band1 == 0)
@@ -248,170 +241,129 @@ def get_2_models_visualization(good, bad, gt):
         cloud_mask = np.zeros_like(gt, dtype=bool)
 
     output = np.zeros((good.shape[0], good.shape[1], 3), dtype=np.uint8)
-
-    # --- Base layers (non-cloud valid pixels) ---
-    # Default: white where either model predicts flood
     output[good == 1] = [255, 255, 255]
-    output[bad == 1]  = [255, 255, 255]
-
-    # No-data / ignore (gray) — applied over defaults
+    output[bad == 1] = [255, 255, 255]
     output[no_data] = [128, 128, 128]
 
-    # Both models wrong — blue
-    both_wrong = (
-        ((good == 0) & (bad == 0) & (gt_binary == 1)) |
-        ((good == 1) & (bad == 1) & (gt_binary == 0))
-    )
+    both_wrong = (((good == 0) & (bad == 0) & (gt_binary == 1)) |
+                  ((good == 1) & (bad == 1) & (gt_binary == 0)))
     output[both_wrong & ~no_data] = [100, 100, 255]
 
-    # model1 (good) correct only — red
-    good_only = (
-        ((good == 0) & (bad == 1) & (gt_binary == 1)) |
-        ((good == 1) & (bad == 0) & (gt_binary == 0))
-    )
+    good_only = (((good == 0) & (bad == 1) & (gt_binary == 1)) |
+                 ((good == 1) & (bad == 0) & (gt_binary == 0)))
     output[good_only & ~no_data] = [255, 100, 100]
 
-    # model2 (bad) correct only — green
-    bad_only = (
-        ((good == 1) & (bad == 0) & (gt_binary == 1)) |
-        ((good == 0) & (bad == 1) & (gt_binary == 0))
-    )
+    bad_only = (((good == 1) & (bad == 0) & (gt_binary == 1)) |
+                ((good == 0) & (bad == 1) & (gt_binary == 0)))
     output[bad_only & ~no_data] = [0, 255, 0]
 
-    # --- Cloud overlay (applied last so always visible) ---
-    # Orange: model1 predicts flood on a cloud pixel
     output[(good == 1) & cloud_mask] = list(CLOUD_COLOR_MODEL1)
-    # Cyan: model2 predicts flood on a cloud pixel
     output[(bad == 1) & cloud_mask] = list(CLOUD_COLOR_MODEL2)
-
     return output
 
 
-def create_legend(comparison_title, model1_name, model2_name, height=280, width=480):
-    """
-    Create a legend panel that includes the two new cloud-prediction color entries
-    (orange for model1, cyan for model2).
-    """
-    legend = np.ones((height, width, 3), dtype=np.uint8) * 250
-    legend_img = Image.fromarray(legend)
-    draw = ImageDraw.Draw(legend_img)
-
+def _fonts(title_size, text_size):
     try:
-        font_title = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 16)
-        font_text  = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 13)
-    except:
+        return (ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", title_size),
+                ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", text_size))
+    except Exception:
         try:
-            font_title = ImageFont.truetype("arial.ttf", 16)
-            font_text  = ImageFont.truetype("arial.ttf", 13)
-        except:
-            font_title = ImageFont.load_default()
-            font_text  = font_title
+            return ImageFont.truetype("arial.ttf", title_size), ImageFont.truetype("arial.ttf", text_size)
+        except Exception:
+            f = ImageFont.load_default()
+            return f, f
+
+
+def create_legend(comparison_title, model1_name, model2_name, height=280, width=480):
+    legend_img = Image.fromarray(np.ones((height, width, 3), dtype=np.uint8) * 250)
+    draw = ImageDraw.Draw(legend_img)
+    font_title, font_text = _fonts(16, 13)
 
     y_offset = 15
-    draw.text((width // 2, y_offset), comparison_title,
-              fill=(0, 0, 0), font=font_title, anchor="mt")
+    draw.text((width // 2, y_offset), comparison_title, fill=(0, 0, 0), font=font_title, anchor="mt")
     y_offset += 35
 
-    legend_entries = [
+    entries = [
         ((255, 255, 255), "Both models correct (White)"),
         ((128, 128, 128), "No data / cloud region (Gray)"),
         ((100, 100, 255), "Both models wrong (Blue)"),
         ((255, 100, 100), f"{model1_name} correct only (Red)"),
-        ((0,  255,   0),  f"{model2_name} correct only (Green)"),
-        # New cloud-prediction entries
+        ((0, 255, 0), f"{model2_name} correct only (Green)"),
         (CLOUD_COLOR_MODEL1, f"{model1_name} flood pred on cloud (Orange)"),
         (CLOUD_COLOR_MODEL2, f"{model2_name} flood pred on cloud (Cyan)"),
     ]
-
     box_size = 22
-    for color, description in legend_entries:
-        draw.rectangle(
-            [20, y_offset, 20 + box_size, y_offset + box_size],
-            fill=color, outline=(0, 0, 0), width=2
-        )
+    for color, description in entries:
+        draw.rectangle([20, y_offset, 20 + box_size, y_offset + box_size], fill=color, outline=(0, 0, 0), width=2)
         draw.text((50, y_offset + 2), description, fill=(0, 0, 0), font=font_text)
         y_offset += 32
-
     return np.array(legend_img)
 
 
 def create_input_label(text, width, height=None):
     lines = text.split('\n')
-
     if height is None:
-        base_height = 40
-        line_height = 20
-        height = base_height + (len(lines) - 1) * line_height
+        height = 40 + (len(lines) - 1) * 20
 
-    label = np.ones((height, width, 3), dtype=np.uint8) * 250
-    label_img = Image.fromarray(label)
+    label_img = Image.fromarray(np.ones((height, width, 3), dtype=np.uint8) * 250)
     draw = ImageDraw.Draw(label_img)
-
-    try:
-        font_title    = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 18)
-        font_subtitle = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 12)
-    except:
-        try:
-            font_title    = ImageFont.truetype("arial.ttf", 18)
-            font_subtitle = ImageFont.truetype("arial.ttf", 12)
-        except:
-            font_title    = ImageFont.load_default()
-            font_subtitle = font_title
+    font_title, font_subtitle = _fonts(18, 12)
 
     y_offset = 15
-    draw.text((width // 2, y_offset), lines[0],
-              fill=(0, 0, 0), font=font_title, anchor="mt")
+    draw.text((width // 2, y_offset), lines[0], fill=(0, 0, 0), font=font_title, anchor="mt")
     y_offset += 30
-
     for line in lines[1:]:
-        draw.text((width // 2, y_offset), line,
-                  fill=(50, 50, 50), font=font_subtitle, anchor="mt")
+        draw.text((width // 2, y_offset), line, fill=(50, 50, 50), font=font_subtitle, anchor="mt")
         y_offset += 20
-
     return np.array(label_img)
 
 
 def add_blue_gap(images, gap_size=10):
     total_width = sum(img.shape[1] for img in images) + (len(images) - 1) * gap_size
-    max_height  = max(img.shape[0] for img in images)
+    max_height = max(img.shape[0] for img in images)
     result = np.ones((max_height, total_width, 3), dtype=np.uint8) * 255
     result[:, :, 0:2] = 0
-
     current_x = 0
     for img in images:
         result[:img.shape[0], current_x:current_x + img.shape[1]] = img
         current_x += img.shape[1] + gap_size
-
     return result
 
 
 def stack_vertically(images, gap_size=5):
     total_height = sum(img.shape[0] for img in images) + (len(images) - 1) * gap_size
-    max_width    = max(img.shape[1] for img in images)
+    max_width = max(img.shape[1] for img in images)
     result = np.ones((total_height, max_width, 3), dtype=np.uint8) * 255
-
     current_y = 0
     for img in images:
         x_offset = (max_width - img.shape[1]) // 2
         result[current_y:current_y + img.shape[0], x_offset:x_offset + img.shape[1]] = img
         current_y += img.shape[0] + gap_size
-
     return result
 
 
+# --------------------------------------------------------------------------- models / inference
 def load_model(model_type, model_path, device, weights_path):
+    """Build the model exactly like train.py's build_model, then load the trained weights."""
     if model_type == 'unet':
-        model = UNet(in_channels=IN_CHANNELS, out_channels=NUM_CLASSES)
-    elif model_type == 'prithvi_unet':
-        model = PrithviUNet(in_channels=IN_CHANNELS, out_channels=NUM_CLASSES,
-                            weights_path=weights_path, device=device)
+        model = UNet(in_channels=IN_CHANNELS, out_channels=NUM_CLASSES, unet_encoder_size=768)
     elif model_type == 'prithvi':
-        model = PritviSegmenter(output_channels=NUM_CLASSES, weights_path=weights_path, device=device)
+        model = PritviSegmenter(weights_path=weights_path, device=device,
+                                output_channels=NUM_CLASSES, prithvi_encoder_size=768)
+    elif model_type == 'prithvi_unet':
+        model = PrithviUNet(in_channels=IN_CHANNELS, out_channels=NUM_CLASSES, weights_path=weights_path,
+                            device=device, prithvi_encoder_size=768, unet_encoder_size=768,
+                            combine_method='concat', dropout_prob=2 / 3)
     else:
         raise ValueError(f"Unknown model type: {model_type}")
 
-    model.load_state_dict(torch.load(model_path, map_location=device), strict=False)
+    state = torch.load(model_path, map_location=device)
+    missing, unexpected = model.load_state_dict(state, strict=False)
+    if missing or unexpected:
+        logger.warning(f'{model_type}: {len(missing)} missing / {len(unexpected)} unexpected keys when loading '
+                       f'{model_path} (first missing: {missing[:2]}, first unexpected: {unexpected[:2]})')
     model = model.to(device)
+    model.eval()
     return model
 
 
@@ -419,12 +371,12 @@ def segment_image_with_sliding_window(model, image, window_size, stride, device)
     model.eval()
     _, _, h_img, w_img = image.shape
     h_stride, w_stride = stride
-    h_crop,   w_crop   = window_size
+    h_crop, w_crop = window_size
     h_grids = max(h_img - h_crop + h_stride - 1, 0) // h_stride + 1
     w_grids = max(w_img - w_crop + w_stride - 1, 0) // w_stride + 1
 
-    preds     = torch.zeros((1, NUM_CLASSES, h_img, w_img), device=device)
-    count_mat = torch.zeros((1, 1,           h_img, w_img), device=device)
+    preds = torch.zeros((1, NUM_CLASSES, h_img, w_img), device=device)
+    count_mat = torch.zeros((1, 1, h_img, w_img), device=device)
 
     for h_idx in range(h_grids):
         for w_idx in range(w_grids):
@@ -437,304 +389,414 @@ def segment_image_with_sliding_window(model, image, window_size, stride, device)
 
             crop_img = image[:, :, y1:y2, x1:x2]
             with torch.no_grad():
-                crop_seg_logit = model(crop_img)
-                crop_seg = torch.softmax(crop_seg_logit, dim=1)
+                crop_seg = torch.softmax(model(crop_img), dim=1)
 
-            preds[:, :, y1:y2, x1:x2]     += crop_seg
+            preds[:, :, y1:y2, x1:x2] += crop_seg
             count_mat[:, :, y1:y2, x1:x2] += 1
 
     preds = preds / count_mat
-    preds = torch.argmax(preds, dim=1)
-    return preds
+    return torch.argmax(preds, dim=1)
+
+
+# --------------------------------------------------------------------------- data
+def _aoi_files(root, sub, suffix_key):
+    base = f"{root}/{sub}"
+    dirs = {
+        "01": f"{base}/EMSR507_AOI01_DEL_PRODUCT",   # Pleiades-1A-1B
+        "02": f"{base}/EMSR507_AOI02_DEL_PRODUCT",   # PlanetScope
+        "03": f"{base}/EMSR507_AOI03_DEL_PRODUCT",   # PlanetScope
+        "05": f"{base}/EMSR507_AOI05_DEL_PRODUCT",   # Sentinel-2
+        "07": f"{base}/EMSR507_AOI07_GRA_PRODUCT",   # PlanetScope
+    }
+    out = {}
+    for aoi, d in dirs.items():
+        incl = f"{d}/include.txt"
+        if not os.path.exists(incl):
+            logger.warning(f"Include file not found: {incl}")
+            out[f"tif{aoi}_{suffix_key}"] = []
+            continue
+        with open(incl, 'r') as f:
+            indices = [line.strip() for line in f if line.strip()]
+        name = os.path.basename(d)
+        out[f"tif{aoi}_{suffix_key}"] = [f"{d}/{name}_{i}.tif" for i in indices]
+    return out
 
 
 def get_gt(data_root):
-    ground_truth = f"{data_root}/GT"
-
-    timor_data_dir = [
-        f"{ground_truth}/EMSR507_AOI01_DEL_PRODUCT",   # Pleiades-1A-1B
-        f"{ground_truth}/EMSR507_AOI02_DEL_PRODUCT",   # PlanetScope
-        f"{ground_truth}/EMSR507_AOI03_DEL_PRODUCT",   # PlanetScope
-        f"{ground_truth}/EMSR507_AOI05_DEL_PRODUCT",   # Sentinel-2
-        f"{ground_truth}/EMSR507_AOI07_GRA_PRODUCT"    # PlanetScope
-    ]
-
-    def read_include_file(filepath):
-        if not os.path.exists(filepath):
-            logger.warning(f"Include file not found: {filepath}")
-            return []
-        with open(filepath, 'r') as file:
-            return [line.strip() for line in file if line.strip()]
-
-    def get_files_for_aoi(dir_path):
-        incl_file = f"{dir_path}/include.txt"
-        aoi_name  = os.path.basename(dir_path)
-        indices   = read_include_file(incl_file)
-        return [f"{dir_path}/{aoi_name}_{i}.tif" for i in indices]
-
-    return {
-        "tif01_gt": get_files_for_aoi(timor_data_dir[0]),
-        "tif02_gt": get_files_for_aoi(timor_data_dir[1]),
-        "tif03_gt": get_files_for_aoi(timor_data_dir[2]),
-        "tif05_gt": get_files_for_aoi(timor_data_dir[3]),
-        "tif07_gt": get_files_for_aoi(timor_data_dir[4])
-    }
+    return _aoi_files(data_root, "GT", "gt")
 
 
 def get_s2(data_root):
-    """Get Sentinel-2 input files"""
-    s2_path = f"{data_root}/S2"
-
-    timor_data_dir = [
-        f"{s2_path}/EMSR507_AOI01_DEL_PRODUCT",  
-        f"{s2_path}/EMSR507_AOI02_DEL_PRODUCT",
-        f"{s2_path}/EMSR507_AOI03_DEL_PRODUCT", 
-        f"{s2_path}/EMSR507_AOI05_DEL_PRODUCT",
-        f"{s2_path}/EMSR507_AOI07_GRA_PRODUCT"
-    ]
-
-    def read_include_file(filepath):
-        if not os.path.exists(filepath):
-            logger.warning(f"Include file not found: {filepath}")
-            return []
-        with open(filepath, 'r') as file:
-            return [line.strip() for line in file if line.strip()]
-
-    def get_files_for_aoi(dir_path):
-        incl_file = f"{dir_path}/include.txt"
-        aoi_name  = os.path.basename(dir_path)
-        indices   = read_include_file(incl_file)
-        return [f"{dir_path}/{aoi_name}_{i}.tif" for i in indices]
-
-    return {
-        "tif01_s2": get_files_for_aoi(timor_data_dir[0]),
-        "tif02_s2": get_files_for_aoi(timor_data_dir[1]),
-        "tif03_s2": get_files_for_aoi(timor_data_dir[2]),
-        "tif05_s2": get_files_for_aoi(timor_data_dir[3]),
-        "tif07_s2": get_files_for_aoi(timor_data_dir[4])
-    }
+    return _aoi_files(data_root, "S2", "s2")
 
 
-def main():
-    
-    args = parse_arguments()
-    os.makedirs(args.output_path, exist_ok=True)
-    
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    device = torch.device('mps') if torch.backends.mps.is_available() else device
-    logger.info(f'Using device: {device}')
+class SampleStore:
+    """List of (aoi, s2_file, gt_file). Rasters are read lazily and optionally cached in RAM."""
 
+    def __init__(self, items, bands, cache=True):
+        self.items = items
+        self.bands = bands
+        self.cache = cache
+        self._cache = {}
+
+    def __len__(self):
+        return len(self.items)
+
+    def name(self, i):
+        return os.path.basename(self.items[i][1])
+
+    def load(self, i):
+        """-> (normalised image tensor [1,C,H,W] on CPU, mask ndarray [2,H,W]) or None if unreadable."""
+        if self.cache and i in self._cache:
+            return self._cache[i]
+        aoi, s2_file, gt_file = self.items[i]
+        try:
+            with rasterio.open(s2_file) as src:
+                image = src.read()
+            with rasterio.open(gt_file) as src:
+                mask = src.read()
+            if mask.shape[0] != 2:
+                logger.error(f'Ground truth must have 2 bands, got {mask.shape[0]} ({gt_file})')
+                out = None
+            else:
+                out = (processTestIm(image, self.bands), mask)
+        except Exception as e:
+            logger.error(f'Error reading {s2_file}: {e}')
+            out = None
+        if self.cache:
+            self._cache[i] = out
+        return out
+
+
+def build_store(args):
     s2_data = get_s2(args.data_path)
     gt_data = get_gt(args.data_path)
-     
+
     if args.aoi != 'all':
-        aoi_key = f'tif{args.aoi}_s2'
-        gt_key  = f'tif{args.aoi}_gt'
-        if aoi_key in s2_data and gt_key in gt_data:
-            s2_data = {aoi_key: s2_data[aoi_key]}
-            gt_data = {gt_key:  gt_data[gt_key]}
-        else:
-            logger.error(f"AOI {args.aoi} not found in data")
-            return
-     
-    total_samples = sum(len(files) for files in s2_data.values())
-    logger.info(f'Loaded {total_samples} samples for processing')
-     
-    models     = {}
-    model_names = ['unet', 'prithvi_unet', 'prithvi']
-    for model_type in model_names:
-        logger.info(f'Loading model: {model_type}')
-        models[model_type] = load_model(model_type, models_paths[model_type],
-                                        device, args.weights_path)
+        s2_key, gt_key = f'tif{args.aoi}_s2', f'tif{args.aoi}_gt'
+        if s2_key not in s2_data or gt_key not in gt_data:
+            sys.exit(f"AOI {args.aoi} not found in data")
+        s2_data, gt_data = {s2_key: s2_data[s2_key]}, {gt_key: gt_data[gt_key]}
 
-    # Cumulative confusion matrices for overall (aggregated) metrics
-    # Cloud pixels are excluded from all metric accumulation (see accumulate_confusion_matrix)
-    confusion_matrices = {mt: {'TP': 0, 'FP': 0, 'TN': 0, 'FN': 0} for mt in model_names}
-
-    # Per-image metrics lists for standard deviation computation
-    per_image_metrics = {mt: {
-        'IOU_floods': [],
-        'IOU_non_floods': [],
-        'Avg_IOU': [],
-        'ACC_floods': [],
-        'ACC_non_floods': [],
-        'Avg_ACC': []
-    } for mt in model_names}
-
-    pixel_counts = {
-        mt: {
-            'total_flood_pixels': 0,
-            'total_non_flood_pixels': 0,
-            'total_cloud_flood_pixels': 0,
-            'total_valid_pixels_processed': 0
-        } for mt in model_names
-    }
-     
-    for aoi_key in s2_data.keys():
-        aoi_num = aoi_key.split('_')[0].replace('tif', '')
-        gt_key  = f'tif{aoi_num}_gt'
-        
-        logger.info(f'\nProcessing AOI {aoi_num}')
-        
-        s2_files = s2_data[aoi_key]
-        gt_files = gt_data[gt_key]
-        
+    items = []
+    for s2_key, s2_files in s2_data.items():
+        aoi = s2_key.split('_')[0].replace('tif', '')
+        gt_files = gt_data[f'tif{aoi}_gt']
         if len(s2_files) != len(gt_files):
-            logger.warning(f'Mismatch in file counts for AOI {aoi_num}: '
-                           f'{len(s2_files)} S2 files vs {len(gt_files)} GT files')
-         
-        for idx, (s2_file, gt_file) in enumerate(zip(s2_files, gt_files)):
-            logger.info(f'Processing file {idx+1}/{len(s2_files)} in AOI {aoi_num}')
-            
-            try:
-                with rasterio.open(s2_file) as src:
-                    image = src.read()
-                with rasterio.open(gt_file) as src:
-                    mask = src.read()
-                
-                logger.info(f'Image shape: {image.shape}, Mask shape: {mask.shape}')
-                 
-                if mask.shape[0] != 2:
-                    logger.error(f'Ground truth must have 2 bands, got {mask.shape[0]}')
+            logger.warning(f'Mismatch in file counts for AOI {aoi}: {len(s2_files)} S2 vs {len(gt_files)} GT')
+        items += [(aoi, s, g) for s, g in zip(s2_files, gt_files)]
+
+    if not items:
+        sys.exit(f'No Timor samples found under {args.data_path} (check --data_path and the include.txt files).')
+    logger.info(f'Loaded {len(items)} Timor samples')
+    return SampleStore(items, args.bands, cache=not args.no_cache)
+
+
+# --------------------------------------------------------------------------- checkpoints
+def get_run_dir(args, loss):
+    """Mirror of the base_log_dir naming in train.py."""
+    tag = '-'.join(str(s) for s in args.seeds)
+    E = args.epochs
+    if loss == 'tversky':
+        name = f'Bolivia_{E}E_TVERSKY_A{args.tv_alpha}_B{args.tv_beta}_G{args.tv_gamma}_E{E}_seeds_{tag}'
+    elif loss == 'bce':
+        name = f'Bolivia_{E}E_BCE_Z{args.wce_zero}_O{args.wce_one}_E{E}_seeds_{tag}'
+    else:
+        name = f'Bolivia_{E}E_{loss.upper()}_{args.version}_seeds_{tag}'
+    return os.path.join(args.logs_dir, name)
+
+
+def find_checkpoint(args, loss, model_type, seed):
+    rel = os.path.join(f'seed_{seed}', model_type, 'models', 'model_final.pt')
+    exact = os.path.join(get_run_dir(args, loss), rel)
+    if os.path.isfile(exact):
+        return exact
+    tag = '-'.join(str(s) for s in args.seeds)
+    hits = sorted(glob.glob(os.path.join(args.logs_dir, f'*{loss.upper()}*seeds_{tag}', rel)), key=os.path.getmtime)
+    if hits:
+        logger.warning(f'{exact} not found; using {hits[-1]}')
+        return hits[-1]
+    return None
+
+
+# --------------------------------------------------------------------------- evaluation
+def evaluate_checkpoint(model, store, device, desc):
+    total = {'TP': 0, 'FP': 0, 'TN': 0, 'FN': 0}
+    for i in tqdm(range(len(store)), desc=desc, leave=False):
+        loaded = store.load(i)
+        if loaded is None:
+            continue
+        image, mask = loaded
+        pred = segment_image_with_sliding_window(model, image.to(device), (INPUT_SIZE, INPUT_SIZE),
+                                                 (128, 128), device).cpu().numpy()
+        cm = accumulate_confusion_matrix(pred, mask)
+        for k in total:
+            total[k] += cm[k]
+    return total
+
+
+def free_memory(device):
+    if device.type == 'cuda':
+        torch.cuda.empty_cache()
+    elif device.type == 'mps':
+        torch.mps.empty_cache()
+
+
+def save_json(obj, path):
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(obj, f, indent=2)
+    os.replace(tmp, path)
+
+
+def run_inference(args, store, device, results, results_path):
+    total = len(args.losses) * len(args.models) * len(args.seeds)
+    done = 0
+    for loss in args.losses:
+        for model_type in args.models:
+            for seed in args.seeds:
+                done += 1
+                tag = f'[{done}/{total}] {loss}/{model_type}/seed {seed}'
+                if str(seed) in results.get(loss, {}).get(model_type, {}):
+                    logger.info(f'{tag}: already done, skipping')
                     continue
-                 
-                band0_unique = np.unique(mask[0])
-                band1_unique = np.unique(mask[1])
-                logger.info(f'Band 0 (Cloud/Valid) unique values: {band0_unique}')
-                logger.info(f'Band 1 (Flood) unique values: {band1_unique}')
-                 
-                image_tensor = processTestIm(image, args.bands).to(device)
-                 
-                window_size = (224, 224)
-                stride      = (128, 128)
-                predictions = {}
-                
-                for model_type, model in models.items():
-                    segmented_image = segment_image_with_sliding_window(
-                        model, image_tensor, window_size, stride, device)
-                    predictions[model_type] = segmented_image.cpu().numpy()
+                ckpt = find_checkpoint(args, loss, model_type, seed)
+                if ckpt is None:
+                    logger.warning(f'{tag}: checkpoint not found under {get_run_dir(args, loss)}')
+                    continue
 
-                    # Metrics — cloud pixels are excluded inside accumulate_confusion_matrix
-                    cm = accumulate_confusion_matrix(predictions[model_type], mask)
-                    confusion_matrices[model_type]['TP'] += cm['TP']
-                    confusion_matrices[model_type]['FP'] += cm['FP']
-                    confusion_matrices[model_type]['TN'] += cm['TN']
-                    confusion_matrices[model_type]['FN'] += cm['FN']
+                logger.info(f'{tag}: {ckpt}')
+                model = load_model(model_type, ckpt, device, args.weights_path)
+                cm = evaluate_checkpoint(model, store, device, tag)
+                metrics = calculate_metrics_from_confusion(cm)
+                logger.info(f'{tag}: Avg IoU {metrics["Avg_IOU"]:.4f} (flood {metrics["IOU_floods"]:.4f}) | '
+                            f'Avg Acc {metrics["Avg_ACC"]:.4f} (flood {metrics["ACC_floods"]:.4f})')
 
-                    img_metrics = calculate_metrics_from_confusion(cm)
-                    for metric_name, value in img_metrics.items():
-                        per_image_metrics[model_type][metric_name].append(value)
+                results.setdefault(loss, {}).setdefault(model_type, {})[str(seed)] = {
+                    'metrics': {k: float(v) for k, v in metrics.items()},
+                    'confusion_matrix': cm,
+                    'checkpoint': ckpt,
+                }
+                save_json(results, results_path)   # incremental save -> safe to resume
 
-                    # Pixel counts — cloud pixels tracked separately, not in metrics
-                    pc = count_prediction_pixels(predictions[model_type], mask)
-                    pixel_counts[model_type]['total_flood_pixels']         += pc['flood_pixels']
-                    pixel_counts[model_type]['total_non_flood_pixels']     += pc['non_flood_pixels']
-                    pixel_counts[model_type]['total_cloud_flood_pixels']   += pc['cloud_flood_pixels']
-                    pixel_counts[model_type]['total_valid_pixels_processed'] += pc['valid_pixels_processed']
-                    
-                    logger.debug(f'{model_type} - TP:{cm["TP"]} FP:{cm["FP"]} TN:{cm["TN"]} FN:{cm["FN"]} '
-                                 f'Valid:{cm["valid_pixels"]}')
-                 
-                input_vis   = enhance_input_for_visualization(image_tensor)
-                input_label = create_input_label(f"RGB Input Image\nAOI {aoi_num}",
-                                                 input_vis.shape[1])
-                input_with_label = stack_vertically([input_label, input_vis], gap_size=0)
+                del model
+                free_memory(device)
 
-                # --- Comparison visualisations ---
-                # In each call: arg1 = model1 (orange on cloud), arg2 = model2 (cyan on cloud)
-                uprithvi_unet    = get_2_models_visualization(predictions['prithvi_unet'],
-                                                              predictions['unet'], mask)
-                uprithvi_prithvi = get_2_models_visualization(predictions['prithvi'],
-                                                              predictions['prithvi_unet'], mask)
-                prithvi_unet     = get_2_models_visualization(predictions['prithvi'],
-                                                              predictions['unet'], mask)
 
-                # Legends — model1 = orange on cloud, model2 = cyan on cloud
-                legend1 = create_legend("Prithvi-UNet vs UNet",       "Prithvi-UNet", "UNet")
-                legend2 = create_legend("Prithvi vs Prithvi-UNet",    "Prithvi",      "Prithvi-UNet")
-                legend3 = create_legend("Prithvi vs UNet",            "Prithvi",      "UNet")
-                 
-                comp1_with_legend = stack_vertically([legend1, uprithvi_unet],    gap_size=5)
-                comp2_with_legend = stack_vertically([legend2, uprithvi_prithvi], gap_size=5)
-                comp3_with_legend = stack_vertically([legend3, prithvi_unet],     gap_size=5)
-                 
-                final_image = add_blue_gap(
-                    [input_with_label, comp1_with_legend, comp2_with_legend, comp3_with_legend],
-                    gap_size=15
-                )
-                 
-                output_filename = os.path.basename(s2_file).replace('.tif', '_comparison.png')
-                output_path     = os.path.join(args.output_path, f'AOI{aoi_num}_{output_filename}')
-                
-                final_image = Image.fromarray(final_image)
-                final_image.save(output_path)
-                logger.info(f'Saved visualization to {output_path}')
-                
-            except Exception as e:
-                logger.error(f'Error processing {s2_file}: {str(e)}')
-                import traceback
-                traceback.print_exc()
-                continue
-     
-    logger.info('\n' + '='*80)
-    logger.info('CUMULATIVE PIXEL COUNTS (After All Inference)')
-    logger.info('Note: flood/non-flood counts are on valid (non-cloud) pixels only.')
-    logger.info('      cloud_flood_pixels are informational — excluded from all metrics.')
-    logger.info('='*80)
-    
-    for model_type in model_names:
-        pc = pixel_counts[model_type]
-        logger.info(f'\n{model_type.upper()} Model:')
-        logger.info(f'  Total Flood Pixels Predicted (valid only):  {pc["total_flood_pixels"]:,}')
-        logger.info(f'  Total Non-Flood Pixels Predicted (valid):   {pc["total_non_flood_pixels"]:,}')
-        logger.info(f'  Total Cloud-Flood Pixels (excl. from mtr):  {pc["total_cloud_flood_pixels"]:,}')
-        logger.info(f'  Total Valid Pixels Processed (non-cloud):   {pc["total_valid_pixels_processed"]:,}')
-        
-        if pc['total_valid_pixels_processed'] > 0:
-            flood_pct     = (pc['total_flood_pixels']     / pc['total_valid_pixels_processed']) * 100
-            non_flood_pct = (pc['total_non_flood_pixels'] / pc['total_valid_pixels_processed']) * 100
-            logger.info(f'  Flood Percentage (of valid):               {flood_pct:.2f}%')
-            logger.info(f'  Non-Flood Percentage (of valid):           {non_flood_pct:.2f}%')
-    
-    logger.info('\n' + '='*80)
-    logger.info('OVERALL mIoU RESULTS  (cloud pixels excluded from all metrics)')
-    logger.info('='*80)
-     
+def save_visualizations(args, store, device):
+    loss, seed = args.vis_loss, args.vis_seed
+    models = {}
+    for m, _ in MODELS:
+        ckpt = find_checkpoint(args, loss, m, seed)
+        if ckpt is None:
+            logger.warning(f'Visualisation skipped: no checkpoint for {loss}/{m}/seed {seed}')
+            return
+        models[m] = load_model(m, ckpt, device, args.weights_path)
+
+    out_dir = os.path.join(args.output_path, f'vis_{loss}_seed{seed}')
+    os.makedirs(out_dir, exist_ok=True)
+
+    for i in tqdm(range(len(store)), desc='visualisations'):
+        loaded = store.load(i)
+        if loaded is None:
+            continue
+        image, mask = loaded
+        image = image.to(device)
+        preds = {m: segment_image_with_sliding_window(mdl, image, (INPUT_SIZE, INPUT_SIZE), (128, 128), device)
+                 .cpu().numpy() for m, mdl in models.items()}
+        aoi = store.items[i][0]
+
+        input_vis = enhance_input_for_visualization(image)
+        input_with_label = stack_vertically(
+            [create_input_label(f"RGB Input Image\nAOI {aoi}", input_vis.shape[1]), input_vis], gap_size=0)
+
+        comp1 = stack_vertically([create_legend("Prithvi-UNet vs UNet", "Prithvi-UNet", "UNet"),
+                                  get_2_models_visualization(preds['prithvi_unet'], preds['unet'], mask)], gap_size=5)
+        comp2 = stack_vertically([create_legend("Prithvi vs Prithvi-UNet", "Prithvi", "Prithvi-UNet"),
+                                  get_2_models_visualization(preds['prithvi'], preds['prithvi_unet'], mask)], gap_size=5)
+        comp3 = stack_vertically([create_legend("Prithvi vs UNet", "Prithvi", "UNet"),
+                                  get_2_models_visualization(preds['prithvi'], preds['unet'], mask)], gap_size=5)
+
+        final = add_blue_gap([input_with_label, comp1, comp2, comp3], gap_size=15)
+        out_name = f'AOI{aoi}_{store.name(i).replace(".tif", "_comparison.png")}'
+        Image.fromarray(final).save(os.path.join(out_dir, out_name))
+    logger.info(f'Visualisations saved to {out_dir}')
+
+
+# --------------------------------------------------------------------------- tables
+def get_cell(results, loss, model, metric):
+    """-> (mean, std over seeds [ddof=1], n_seeds, per_seed list) or None."""
+    runs = results.get(loss, {}).get(model, {})
+    vals = [runs[s]['metrics'][metric] for s in sorted(runs, key=int)]
+    if not vals:
+        return None
+    arr = np.asarray(vals, dtype=float)
+    std = float(arr.std(ddof=1)) if len(arr) > 1 else 0.0
+    return float(arr.mean()), std, len(arr), arr.tolist()
+
+
+def build_grid(results, metrics):
+    grid, best = {}, {}
+    for loss, _ in LOSSES:
+        grid[loss] = {m: {k: get_cell(results, loss, m, k) for k, _ in metrics} for m, _ in MODELS}
+    for m, _ in MODELS:
+        best[m] = {}
+        for k, _ in metrics:
+            vals = [grid[l][m][k][0] for l, _ in LOSSES if grid[l][m][k] is not None]
+            best[m][k] = max(vals) if vals else None
+    return grid, best
+
+
+def cell_text(c):
+    return "n/a" if c is None else f"{c[0]:.4f} ± {c[1]:.4f}"
+
+
+def is_best(c, best_val):
+    return c is not None and best_val is not None and round(c[0], 4) == round(best_val, 4)
+
+
+def write_csv(path, grid, metrics):
+    with open(path, 'w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow(["Loss"] + [f"{ml} | {mtl}" for _, ml in MODELS for _, mtl in metrics])
+        for loss, ll in LOSSES:
+            w.writerow([ll] + [cell_text(grid[loss][m][k]) for m, _ in MODELS for k, _ in metrics])
+
+
+def write_markdown(path, grid, best, metrics, caption):
+    cols = ["Loss"] + [f"{ml} {mtl}" for _, ml in MODELS for _, mtl in metrics]
+    lines = [f"**{caption}**", "", "| " + " | ".join(cols) + " |", "|" + "|".join(["---"] * len(cols)) + "|"]
+    for loss, ll in LOSSES:
+        cells = [f"**{ll}**"]
+        for m, _ in MODELS:
+            for k, _ in metrics:
+                c = grid[loss][m][k]
+                t = cell_text(c)
+                cells.append(f"**{t}**" if is_best(c, best[m][k]) else t)
+        lines.append("| " + " | ".join(cells) + " |")
+    lines += ["", "Values are mean ± std over seeds (sample std, ddof=1); best mean per column in bold."]
+    with open(path, 'w') as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def write_latex(path, grid, best, metrics, caption):
+    n = len(metrics)
+    out = [r"\begin{table}[t]", r"\centering", rf"\caption{{{caption}}}", r"\resizebox{\textwidth}{!}{%",
+           r"\begin{tabular}{l" + (" " + "c" * n) * len(MODELS) + "}", r"\toprule",
+           " & " + " & ".join(rf"\multicolumn{{{n}}}{{c}}{{{ml}}}" for _, ml in MODELS) + r" \\",
+           " ".join(rf"\cmidrule(lr){{{2 + i * n}-{1 + (i + 1) * n}}}" for i in range(len(MODELS))),
+           "Loss & " + " & ".join(mtl for _ in MODELS for _, mtl in metrics) + r" \\", r"\midrule"]
+    for loss, ll in LOSSES:
+        cells = [rf"\textbf{{{ll}}}"]
+        for m, _ in MODELS:
+            for k, _ in metrics:
+                c = grid[loss][m][k]
+                t = "n/a" if c is None else rf"{c[0]:.4f} $\pm$ {c[1]:.4f}"
+                cells.append(rf"\textbf{{{t}}}" if is_best(c, best[m][k]) else t)
+        out.append(" & ".join(cells) + r" \\")
+    out += [r"\bottomrule", r"\end{tabular}}", r"\end{table}"]
+    with open(path, 'w') as f:
+        f.write("\n".join(out) + "\n")
+
+
+def write_png(path, grid, best, metrics, dpi=200):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle
+
+    n = len(metrics)
+    w_loss, w_cell, h_h1, h_h2, h_row = 1.3, 1.95, 0.6, 1.0, 0.55
+    W = w_loss + w_cell * n * len(MODELS)
+    H = h_h1 + h_h2 + h_row * len(LOSSES)
+
+    fig, ax = plt.subplots(figsize=(W, H))
+    ax.set_xlim(0, W)
+    ax.set_ylim(H, 0)
+    ax.axis("off")
+
+    def box(x, y, w, h, text, bold=False, size=13):
+        ax.add_patch(Rectangle((x, y), w, h, fill=False, edgecolor="#b0b0b0", linewidth=1))
+        ax.text(x + w / 2, y + h / 2, text, ha="center", va="center", fontsize=size,
+                fontweight="bold" if bold else "normal")
+
+    box(0, 0, w_loss, h_h1 + h_h2, "Loss", bold=True, size=15)
+    for mi, (_, ml) in enumerate(MODELS):
+        x0 = w_loss + mi * n * w_cell
+        box(x0, 0, n * w_cell, h_h1, ml, bold=True, size=15)
+        for ki, (_, mtl) in enumerate(metrics):
+            box(x0 + ki * w_cell, h_h1, w_cell, h_h2, mtl.replace(" ", "\n", 1), bold=True, size=12)
+
+    for ri, (loss, ll) in enumerate(LOSSES):
+        y = h_h1 + h_h2 + ri * h_row
+        box(0, y, w_loss, h_row, ll, bold=True)
+        for mi, (m, _) in enumerate(MODELS):
+            for ki, (k, _) in enumerate(metrics):
+                c = grid[loss][m][k]
+                box(w_loss + (mi * n + ki) * w_cell, y, w_cell, h_row, cell_text(c),
+                    bold=is_best(c, best[m][k]), size=11)
+
+    fig.savefig(path, dpi=dpi, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+
+
+def write_long_csv(path, results):
+    with open(path, 'w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow(["loss", "model", "metric", "mean", "std", "n_seeds", "per_seed"])
+        for loss, ll in LOSSES:
+            for m, ml in MODELS:
+                for k in METRIC_KEYS:
+                    c = get_cell(results, loss, m, k)
+                    if c is not None:
+                        w.writerow([ll, ml, k, c[0], c[1], c[2], json.dumps(c[3])])
+
+
+def make_tables(args, results):
+    for loss, ll in LOSSES:
+        for m, ml in MODELS:
+            n = len(results.get(loss, {}).get(m, {}))
+            if n == 0:
+                logger.warning(f'No results for {ll} / {ml}')
+            elif n < len(args.seeds):
+                logger.warning(f'{ll} / {ml}: only {n}/{len(args.seeds)} seeds')
+
+    for num, spec in TABLES.items():
+        grid, best = build_grid(results, spec['metrics'])
+        base = os.path.join(args.output_path, f'table{num}')
+        write_csv(base + '.csv', grid, spec['metrics'])
+        write_markdown(base + '.md', grid, best, spec['metrics'], spec['caption'])
+        write_latex(base + '.tex', grid, best, spec['metrics'], spec['caption'])
+        write_png(base + '.png', grid, best, spec['metrics'], dpi=args.dpi)
+        logger.info(f'Saved {spec["caption"]} -> {base}.(png|csv|md|tex)')
+    write_long_csv(os.path.join(args.output_path, 'timor_all_results_long.csv'), results)
+
+
+# --------------------------------------------------------------------------- main
+def main():
+    args = parse_arguments()
+    os.makedirs(args.output_path, exist_ok=True)
+    results_path = os.path.join(args.output_path, 'timor_per_seed_results.json')
+
     results = {}
-    
-    for model_type in model_names:
-        metrics = calculate_metrics_from_confusion(confusion_matrices[model_type])
+    if os.path.exists(results_path) and not args.fresh:
+        with open(results_path) as f:
+            results = json.load(f)
+        logger.info(f'Loaded existing results from {results_path}')
 
-        std_metrics = {
-            metric_name: float(np.std(values))
-            for metric_name, values in per_image_metrics[model_type].items()
-        }
+    if not args.tables_only:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        device = torch.device('mps') if torch.backends.mps.is_available() else device
+        logger.info(f'Using device: {device}')
 
-        logger.info(f'{model_type:15} - Mean mIoU: {metrics["Avg_IOU"]:.4f} ± {std_metrics["Avg_IOU"]:.4f} '
-                    f'(Flood: {metrics["IOU_floods"]:.4f} ± {std_metrics["IOU_floods"]:.4f}, '
-                    f'Non-flood: {metrics["IOU_non_floods"]:.4f} ± {std_metrics["IOU_non_floods"]:.4f}) '
-                    f'Accuracy: {metrics["Avg_ACC"]:.4f} ± {std_metrics["Avg_ACC"]:.4f}')
-         
-        results[model_type] = {
-            'test_metrics': {
-                'IOU_floods':     metrics['IOU_floods'],
-                'IOU_non_floods': metrics['IOU_non_floods'],
-                'Avg_IOU':        metrics['Avg_IOU'],
-                'ACC_floods':     metrics['ACC_floods'],
-                'ACC_non_floods': metrics['ACC_non_floods'],
-                'Avg_ACC':        metrics['Avg_ACC']
-            },
-            'std_metrics':    std_metrics,
-            'confusion_matrix': confusion_matrices[model_type],
-            'pixel_counts':   pixel_counts[model_type]
-        }
-     
-    json_output_path = os.path.join(args.output_path, 'metrics_results.json')
-    with open(json_output_path, 'w') as f:
-        json.dump(results, f, indent=4)
-    
-    logger.info(f'\nMetrics saved to: {json_output_path}')
-    logger.info('='*80)
+        store = build_store(args)
+        run_inference(args, store, device, results, results_path)
+        if args.save_vis:
+            save_visualizations(args, store, device)
+
+    if not results:
+        sys.exit('No results available - nothing to tabulate.')
+    make_tables(args, results)
 
 
 if __name__ == '__main__':
