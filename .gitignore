@@ -12,6 +12,7 @@ output/
 *.pth
 Prithvi_EO_V1_100M
 *.pt
+logs*
 pub
 cache
 events.out.tfevents.*
