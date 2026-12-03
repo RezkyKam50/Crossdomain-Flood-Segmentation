@@ -44,6 +44,17 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+class SafeLoss(nn.Module):
+    def __init__(self, base, ignore_index=255):
+        super().__init__()
+        self.base = base
+        self.ignore_index = ignore_index
+
+    def forward(self, outputs, targets):
+        if (targets != self.ignore_index).sum() == 0:
+            return outputs.sum() * 0.0  # scalar, keeps the graph, zero gradient
+        return self.base(outputs, targets)
+
 def parse_arguments():
     parser = argparse.ArgumentParser(description='Compare Prithvi, UNet, and Prithvi-UNet models')
     parser.add_argument('--data_path', type=str, default='./datasets/sen1floods11_v1.1', help='Path to the data directory.')
@@ -159,6 +170,10 @@ def save_features(features, masks, outputs, epoch, batch_idx, model_name, args):
     
     df.to_parquet(filepath, engine='pyarrow', compression='snappy', index=False)
 
+def safe_item(x):
+    if torch.is_tensor(x):
+        return x.item() if x.numel() == 1 else float('nan')
+    return float(x)
 
 def train_model(model, model_name ,loader, optimizer, criterion, epoch, device, args, scaler=None):
     model.train()
@@ -177,7 +192,18 @@ def train_model(model, model_name ,loader, optimizer, criterion, epoch, device, 
             outputs = model(imgs)
     
             targets = masks.squeeze(1)
+
+            if (targets != 255).sum() == 0:
+                continue
+
             loss = criterion(outputs, targets.long())
+
+        if loss.numel() != 1:
+            loss = loss.mean() if loss.numel() > 0 else None
+        if loss is None or not torch.isfinite(loss):
+            logger.warning(f"Skipping batch {batch_idx}: invalid loss")
+            optimizer.zero_grad()
+            continue
          
         if scaler is not None:
             scaler.scale(loss).backward()
@@ -189,8 +215,8 @@ def train_model(model, model_name ,loader, optimizer, criterion, epoch, device, 
         
         iou = computeIOU(outputs, targets, device)
         accuracy = computeAccuracy(outputs, targets, device)
-         
-        batch_losses.append(loss.item())
+
+        batch_losses.append(safe_item(loss))
         batch_accuracies.append(accuracy.cpu().item() if torch.is_tensor(accuracy) else accuracy)
         batch_ious.append(iou.cpu().item() if torch.is_tensor(iou) else iou)
      
@@ -198,11 +224,11 @@ def train_model(model, model_name ,loader, optimizer, criterion, epoch, device, 
     batch_accuracies = np.array(batch_accuracies)
     batch_ious = np.array(batch_ious)
 
-    avg_loss = np.mean(batch_losses)
+    avg_loss = np.nanmean(batch_losses)
     avg_acc = np.mean(batch_accuracies)
     avg_iou = np.mean(batch_ious)
-    
-    std_loss = np.std(batch_losses)
+
+    std_loss = np.nanstd(batch_losses)
     std_acc = np.std(batch_accuracies)
     std_iou = np.std(batch_ious)
     
@@ -223,6 +249,10 @@ def test(model, loader, criterion, device):
         for (imgs, masks) in loader:
             imgs = imgs.to(device)
             masks = masks.to(device)
+
+            if (masks.squeeze(1) != 255).sum() == 0:
+                continue
+
             predictions = model(imgs)
             
             metrics = computeMetrics(predictions, masks, device, criterion)
@@ -309,7 +339,7 @@ def train_single_model(model_name, model, train_loader, valid_loader, test_loade
     elif args.loss_func == 'focal':
         criterion = FocalLoss(mode="multiclass", alpha=0.25, gamma=2, ignore_index=255, reduction='mean')
     elif args.loss_func == 'lovasz':
-        criterion = LovaszLoss(mode='multiclass', per_image=False, from_logits=True, ignore_index=255)
+        criterion = SafeLoss(LovaszLoss(mode='multiclass', per_image=False, from_logits=True, ignore_index=255))
     elif args.loss_func == 'tversky':
         criterion = TverskyLoss(mode='multiclass', alpha=args.tv_alpha, beta=args.tv_beta, gamma=args.tv_gamma, eps=1e-7, ignore_index=255, from_logits=True)
 

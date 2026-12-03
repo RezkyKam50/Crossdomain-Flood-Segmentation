@@ -29,6 +29,7 @@ def computeIOU(output, target, device):
 
 def computeMetrics(output, target, device, criterion):
   loss = criterion(output, target.squeeze(1).long())
+  loss_val = loss.item() if loss.numel() == 1 else 0.0
   TP = truePositives(output, target, device).float()
   FN = falseNegatives(output, target, device).float()
   FP = falsePositives(output, target, device).float()
@@ -39,7 +40,7 @@ def computeMetrics(output, target, device, criterion):
       "FN": FN,
       "FP": FP,
       "TN": TN,
-      "loss": loss.item()
+      "loss": loss_val
   }
 
 def computeAccuracy(output, target, device):
