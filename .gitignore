@@ -25,6 +25,8 @@ visualizations
 Timor_ML4Floods
 Timor_ML4FLoods
 Bolivia_Quant
+REV*
+*.zip
 outputs
 *.json
 *.png
