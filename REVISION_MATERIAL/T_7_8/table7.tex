@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering
+\caption{Table 7: Timor-Leste IoU results.}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l ccc ccc ccc}
+\toprule
+ & \multicolumn{3}{c}{U-Net} & \multicolumn{3}{c}{Prithvi} & \multicolumn{3}{c}{Prithvi U-Net} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7} \cmidrule(lr){8-10}
+Loss & Avg IoU & Flood IoU & Non-flood IoU & Avg IoU & Flood IoU & Non-flood IoU & Avg IoU & Flood IoU & Non-flood IoU \\
+\midrule
+\textbf{WCE} & 0.6580 $\pm$ 0.0604 & 0.4017 $\pm$ 0.1076 & 0.9144 $\pm$ 0.0133 & 0.6725 $\pm$ 0.0318 & 0.4276 $\pm$ 0.0563 & 0.9173 $\pm$ 0.0073 & 0.6211 $\pm$ 0.1104 & 0.3354 $\pm$ 0.1976 & 0.9067 $\pm$ 0.0232 \\
+\textbf{Dice} & 0.7211 $\pm$ 0.0065 & 0.5145 $\pm$ 0.0114 & 0.9277 $\pm$ 0.0015 & 0.7776 $\pm$ 0.0028 & \textbf{0.6216 $\pm$ 0.0041} & 0.9337 $\pm$ 0.0015 & 0.7247 $\pm$ 0.0019 & 0.5213 $\pm$ 0.0033 & \textbf{0.9281 $\pm$ 0.0007} \\
+\textbf{Focal} & 0.7048 $\pm$ 0.0136 & 0.4862 $\pm$ 0.0241 & 0.9234 $\pm$ 0.0030 & 0.6782 $\pm$ 0.0194 & 0.4372 $\pm$ 0.0347 & 0.9193 $\pm$ 0.0042 & 0.7036 $\pm$ 0.0286 & 0.4842 $\pm$ 0.0509 & 0.9230 $\pm$ 0.0064 \\
+\textbf{Tversky} & \textbf{0.7269 $\pm$ 0.0139} & \textbf{0.5262 $\pm$ 0.0245} & 0.9276 $\pm$ 0.0033 & \textbf{0.7787 $\pm$ 0.0026} & 0.6213 $\pm$ 0.0042 & \textbf{0.9362 $\pm$ 0.0011} & \textbf{0.7298 $\pm$ 0.0064} & \textbf{0.5321 $\pm$ 0.0110} & 0.9275 $\pm$ 0.0020 \\
+\textbf{Lovasz} & 0.7240 $\pm$ 0.0076 & 0.5200 $\pm$ 0.0135 & \textbf{0.9279 $\pm$ 0.0018} & 0.5806 $\pm$ 0.1344 & 0.2624 $\pm$ 0.2402 & 0.8988 $\pm$ 0.0285 & 0.7238 $\pm$ 0.0081 & 0.5202 $\pm$ 0.0140 & 0.9275 $\pm$ 0.0023 \\
+\bottomrule
+\end{tabular}}
+\end{table}

@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering
+\caption{Table 3: In-sample IoU results.}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l ccc ccc ccc}
+\toprule
+ & \multicolumn{3}{c}{U-Net} & \multicolumn{3}{c}{Prithvi} & \multicolumn{3}{c}{Prithvi U-Net} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7} \cmidrule(lr){8-10}
+Loss & Avg IoU & Flood IoU & Non-flood IoU & Avg IoU & Flood IoU & Non-flood IoU & Avg IoU & Flood IoU & Non-flood IoU \\
+\midrule
+\textbf{WCE} & 0.8687 $\pm$ 0.0112 & 0.7698 $\pm$ 0.0199 & 0.9676 $\pm$ 0.0025 & 0.8020 $\pm$ 0.0484 & 0.6527 $\pm$ 0.0856 & 0.9512 $\pm$ 0.0112 & 0.7892 $\pm$ 0.1966 & 0.6275 $\pm$ 0.3513 & 0.9509 $\pm$ 0.0420 \\
+\textbf{Dice} & 0.8933 $\pm$ 0.0077 & 0.8139 $\pm$ 0.0134 & 0.9726 $\pm$ 0.0019 & 0.8467 $\pm$ 0.0073 & 0.7399 $\pm$ 0.0118 & 0.9536 $\pm$ 0.0027 & 0.8944 $\pm$ 0.0014 & 0.8160 $\pm$ 0.0026 & 0.9729 $\pm$ 0.0003 \\
+\textbf{Focal} & 0.8928 $\pm$ 0.0013 & 0.8129 $\pm$ 0.0025 & 0.9726 $\pm$ 0.0002 & 0.8185 $\pm$ 0.0241 & 0.6813 $\pm$ 0.0427 & 0.9556 $\pm$ 0.0056 & 0.8975 $\pm$ 0.0072 & 0.8211 $\pm$ 0.0128 & \textbf{0.9738 $\pm$ 0.0016} \\
+\textbf{Tversky} & 0.8897 $\pm$ 0.0012 & 0.8087 $\pm$ 0.0022 & 0.9708 $\pm$ 0.0005 & \textbf{0.8585 $\pm$ 0.0073} & \textbf{0.7581 $\pm$ 0.0122} & \textbf{0.9588 $\pm$ 0.0025} & \textbf{0.8990 $\pm$ 0.0083} & \textbf{0.8248 $\pm$ 0.0141} & 0.9731 $\pm$ 0.0025 \\
+\textbf{Lovasz} & \textbf{0.8963 $\pm$ 0.0043} & \textbf{0.8195 $\pm$ 0.0076} & \textbf{0.9732 $\pm$ 0.0010} & 0.6654 $\pm$ 0.2081 & 0.4073 $\pm$ 0.3727 & 0.9235 $\pm$ 0.0435 & 0.8986 $\pm$ 0.0062 & 0.8234 $\pm$ 0.0108 & 0.9737 $\pm$ 0.0017 \\
+\bottomrule
+\end{tabular}}
+\end{table}

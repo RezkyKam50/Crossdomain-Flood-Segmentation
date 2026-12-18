@@ -1,0 +1,16 @@
+\begin{table}[t]
+\centering
+\caption{Table 12: Out-of-Sample Bolivia Test (Flood IoU: Mean $\pm$ Std Across 5 Seeds)}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccc}
+\toprule
+\textbf{Tversky ($\alpha$, $\beta$, $\gamma$)} & \textbf{U-Net} & \textbf{Prithvi} & \textbf{Prithvi U-Net} \\
+\midrule
+S1 (0.3, 0.7, 1.0) & \shortstack{0.7765 $\pm$ 0.0185 \\ (min 0.7489)} & \shortstack{0.7410 $\pm$ 0.0106 \\ (min 0.7262)} & \shortstack{0.7851 $\pm$ 0.0101 \\ (min 0.7736)} \\
+S2 (0.3, 0.7, 0.75) & \shortstack{\textbf{0.7832 $\pm$ 0.0080} \\ \textbf{(min 0.7708)}} & \shortstack{0.7413 $\pm$ 0.0092 \\ (min 0.7262)} & \shortstack{\textbf{0.7857 $\pm$ 0.0132} \\ \textbf{(min 0.7728)}} \\
+S3 (0.3, 0.7, 2.0) & \shortstack{0.7731 $\pm$ 0.0365 \\ (min 0.7107)} & \shortstack{0.7435 $\pm$ 0.0062 \\ (min 0.7349)} & \shortstack{0.7800 $\pm$ 0.0169 \\ (min 0.7573)} \\
+S4 (0.5, 0.5, 1.0) & \shortstack{0.7562 $\pm$ 0.0233 \\ (min 0.7314)} & \shortstack{\textbf{0.7458 $\pm$ 0.0066} \\ \textbf{(min 0.7369)}} & \shortstack{0.7629 $\pm$ 0.0271 \\ (min 0.7374)} \\
+S5 (0.7, 0.3, 1.0) & \shortstack{0.7075 $\pm$ 0.0511 \\ (min 0.6471)} & \shortstack{0.7436 $\pm$ 0.0087 \\ (min 0.7316)} & \shortstack{0.7052 $\pm$ 0.0634 \\ (min 0.6002)} \\
+\bottomrule
+\end{tabular}}
+\end{table}

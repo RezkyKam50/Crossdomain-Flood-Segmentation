@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering
+\caption{Table 4: In-sample validation accuracy.}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l ccc ccc ccc}
+\toprule
+ & \multicolumn{3}{c}{U-Net} & \multicolumn{3}{c}{Prithvi} & \multicolumn{3}{c}{Prithvi U-Net} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7} \cmidrule(lr){8-10}
+Loss & Avg Acc & Flood Acc & Non-flood Acc & Avg Acc & Flood Acc & Non-flood Acc & Avg Acc & Flood Acc & Non-flood Acc \\
+\midrule
+\textbf{WCE} & 0.8915 $\pm$ 0.0128 & 0.7868 $\pm$ 0.0262 & \textbf{0.9963 $\pm$ 0.0006} & 0.8175 $\pm$ 0.0425 & 0.6408 $\pm$ 0.0856 & 0.9942 $\pm$ 0.0008 & 0.8168 $\pm$ 0.1775 & 0.6367 $\pm$ 0.3568 & \textbf{0.9970 $\pm$ 0.0017} \\
+\textbf{Dice} & 0.9253 $\pm$ 0.0127 & 0.8591 $\pm$ 0.0263 & 0.9914 $\pm$ 0.0011 & \textbf{0.9538 $\pm$ 0.0011} & \textbf{0.9480 $\pm$ 0.0051} & 0.9596 $\pm$ 0.0032 & 0.9363 $\pm$ 0.0128 & 0.8823 $\pm$ 0.0274 & 0.9904 $\pm$ 0.0019 \\
+\textbf{Focal} & 0.9352 $\pm$ 0.0088 & 0.8790 $\pm$ 0.0184 & 0.9914 $\pm$ 0.0012 & 0.8259 $\pm$ 0.0218 & 0.6556 $\pm$ 0.0440 & 0.9962 $\pm$ 0.0004 & 0.9346 $\pm$ 0.0136 & 0.8779 $\pm$ 0.0296 & 0.9913 $\pm$ 0.0024 \\
+\textbf{Tversky} & \textbf{0.9473 $\pm$ 0.0118} & \textbf{0.9101 $\pm$ 0.0262} & 0.9845 $\pm$ 0.0028 & 0.9501 $\pm$ 0.0019 & 0.9328 $\pm$ 0.0059 & 0.9675 $\pm$ 0.0024 & \textbf{0.9533 $\pm$ 0.0074} & \textbf{0.9228 $\pm$ 0.0185} & 0.9838 $\pm$ 0.0038 \\
+\textbf{Lovasz} & 0.9353 $\pm$ 0.0159 & 0.8808 $\pm$ 0.0332 & 0.9897 $\pm$ 0.0018 & 0.6976 $\pm$ 0.1811 & 0.3975 $\pm$ 0.3643 & \textbf{0.9977 $\pm$ 0.0023} & 0.9405 $\pm$ 0.0088 & 0.8915 $\pm$ 0.0187 & 0.9895 $\pm$ 0.0017 \\
+\bottomrule
+\end{tabular}}
+\end{table}

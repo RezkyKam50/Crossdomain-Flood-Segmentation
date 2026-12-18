@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering
+\caption{Table 7 (AOI 01, Pleiades-1A-1B): Timor-Leste IoU results on 5 image(s), 152,202 valid pixels, 14.74% flood}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l ccc ccc ccc}
+\toprule
+ & \multicolumn{3}{c}{U-Net} & \multicolumn{3}{c}{Prithvi} & \multicolumn{3}{c}{Prithvi U-Net} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7} \cmidrule(lr){8-10}
+Loss & Avg IoU & Flood IoU & Non-flood IoU & Avg IoU & Flood IoU & Non-flood IoU & Avg IoU & Flood IoU & Non-flood IoU \\
+\midrule
+\textbf{WCE} & 0.7875 $\pm$ 0.0894 & 0.6341 $\pm$ 0.1557 & 0.9409 $\pm$ 0.0230 & 0.7500 $\pm$ 0.0477 & 0.5694 $\pm$ 0.0830 & 0.9306 $\pm$ 0.0124 & 0.7408 $\pm$ 0.1766 & 0.5518 $\pm$ 0.3099 & 0.9297 $\pm$ 0.0434 \\
+\textbf{Dice} & 0.8525 $\pm$ 0.0097 & 0.7470 $\pm$ 0.0168 & 0.9580 $\pm$ 0.0027 & 0.8999 $\pm$ 0.0151 & 0.8325 $\pm$ 0.0244 & 0.9673 $\pm$ 0.0058 & 0.8597 $\pm$ 0.0046 & 0.7594 $\pm$ 0.0080 & 0.9599 $\pm$ 0.0012 \\
+\textbf{Focal} & 0.8522 $\pm$ 0.0147 & 0.7466 $\pm$ 0.0255 & 0.9578 $\pm$ 0.0039 & 0.7898 $\pm$ 0.0249 & 0.6385 $\pm$ 0.0432 & 0.9411 $\pm$ 0.0066 & 0.8619 $\pm$ 0.0103 & 0.7633 $\pm$ 0.0178 & 0.9605 $\pm$ 0.0028 \\
+\textbf{Tversky} & \textbf{0.8597 $\pm$ 0.0210} & \textbf{0.7595 $\pm$ 0.0364} & \textbf{0.9598 $\pm$ 0.0056} & \textbf{0.9184 $\pm$ 0.0034} & \textbf{0.8622 $\pm$ 0.0057} & \textbf{0.9746 $\pm$ 0.0012} & \textbf{0.8663 $\pm$ 0.0114} & \textbf{0.7710 $\pm$ 0.0198} & \textbf{0.9617 $\pm$ 0.0030} \\
+\textbf{Lovasz} & 0.8548 $\pm$ 0.0101 & 0.7510 $\pm$ 0.0173 & 0.9586 $\pm$ 0.0028 & 0.6330 $\pm$ 0.1892 & 0.3633 $\pm$ 0.3324 & 0.9027 $\pm$ 0.0459 & 0.8646 $\pm$ 0.0090 & 0.7680 $\pm$ 0.0155 & 0.9613 $\pm$ 0.0025 \\
+\bottomrule
+\end{tabular}}
+\end{table}

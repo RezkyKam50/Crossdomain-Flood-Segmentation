@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering
+\caption{Table 5: Out-of-sample IoU results (Bolivia).}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l ccc ccc ccc}
+\toprule
+ & \multicolumn{3}{c}{U-Net} & \multicolumn{3}{c}{Prithvi} & \multicolumn{3}{c}{Prithvi U-Net} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7} \cmidrule(lr){8-10}
+Loss & Avg IoU & Flood IoU & Non-flood IoU & Avg IoU & Flood IoU & Non-flood IoU & Avg IoU & Flood IoU & Non-flood IoU \\
+\midrule
+\textbf{WCE} & 0.8204 $\pm$ 0.0363 & 0.6973 $\pm$ 0.0620 & 0.9434 $\pm$ 0.0107 & 0.7951 $\pm$ 0.0504 & 0.6564 $\pm$ 0.0858 & 0.9337 $\pm$ 0.0151 & 0.7534 $\pm$ 0.1870 & 0.5804 $\pm$ 0.3246 & 0.9263 $\pm$ 0.0494 \\
+\textbf{Dice} & 0.8548 $\pm$ 0.0110 & 0.7576 $\pm$ 0.0188 & 0.9520 $\pm$ 0.0032 & 0.8273 $\pm$ 0.0061 & 0.7226 $\pm$ 0.0089 & 0.9320 $\pm$ 0.0034 & 0.8593 $\pm$ 0.0105 & 0.7653 $\pm$ 0.0184 & 0.9533 $\pm$ 0.0026 \\
+\textbf{Focal} & \textbf{0.8659 $\pm$ 0.0231} & \textbf{0.7766 $\pm$ 0.0397} & \textbf{0.9552 $\pm$ 0.0066} & 0.8007 $\pm$ 0.0342 & 0.6644 $\pm$ 0.0587 & 0.9371 $\pm$ 0.0098 & \textbf{0.8704 $\pm$ 0.0163} & \textbf{0.7838 $\pm$ 0.0287} & \textbf{0.9570 $\pm$ 0.0040} \\
+\textbf{Tversky} & 0.8627 $\pm$ 0.0107 & 0.7729 $\pm$ 0.0182 & 0.9524 $\pm$ 0.0032 & \textbf{0.8412 $\pm$ 0.0050} & \textbf{0.7424 $\pm$ 0.0074} & \textbf{0.9399 $\pm$ 0.0026} & 0.8649 $\pm$ 0.0061 & 0.7772 $\pm$ 0.0084 & 0.9527 $\pm$ 0.0038 \\
+\textbf{Lovasz} & 0.8602 $\pm$ 0.0101 & 0.7672 $\pm$ 0.0169 & 0.9533 $\pm$ 0.0034 & 0.6397 $\pm$ 0.2044 & 0.3842 $\pm$ 0.3558 & 0.8952 $\pm$ 0.0531 & 0.8691 $\pm$ 0.0114 & 0.7824 $\pm$ 0.0197 & 0.9558 $\pm$ 0.0032 \\
+\bottomrule
+\end{tabular}}
+\end{table}

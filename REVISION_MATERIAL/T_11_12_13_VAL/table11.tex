@@ -1,0 +1,16 @@
+\begin{table}[t]
+\centering
+\caption{Table 11: In-Sample Validation (Flood IoU: Mean $\pm$ Std Across 5 Seeds)}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccc}
+\toprule
+\textbf{Tversky ($\alpha$, $\beta$, $\gamma$)} & \textbf{U-Net} & \textbf{Prithvi} & \textbf{Prithvi U-Net} \\
+\midrule
+S1 (0.3, 0.7, 1.0) & \shortstack{0.8156 $\pm$ 0.0163 \\ (min 0.7881)} & \shortstack{0.7449 $\pm$ 0.0074 \\ (min 0.7354)} & \shortstack{0.8227 $\pm$ 0.0030 \\ (min 0.8200)} \\
+S2 (0.3, 0.7, 0.75) & \shortstack{0.8166 $\pm$ 0.0149 \\ (min 0.7944)} & \shortstack{0.7435 $\pm$ 0.0069 \\ (min 0.7349)} & \shortstack{0.8211 $\pm$ 0.0090 \\ (min 0.8059)} \\
+S3 (0.3, 0.7, 2.0) & \shortstack{0.8114 $\pm$ 0.0166 \\ (min 0.7903)} & \shortstack{0.7462 $\pm$ 0.0048 \\ (min 0.7413)} & \shortstack{0.8208 $\pm$ 0.0068 \\ (min 0.8101)} \\
+S4 (0.5, 0.5, 1.0) & \shortstack{\textbf{0.8187 $\pm$ 0.0199} \\ \textbf{(min 0.7867)}} & \shortstack{\textbf{0.7481 $\pm$ 0.0058} \\ \textbf{(min 0.7418)}} & \shortstack{\textbf{0.8268 $\pm$ 0.0093} \\ \textbf{(min 0.8129)}} \\
+S5 (0.7, 0.3, 1.0) & \shortstack{0.7806 $\pm$ 0.0175 \\ (min 0.7538)} & \shortstack{0.7471 $\pm$ 0.0080 \\ (min 0.7350)} & \shortstack{0.7960 $\pm$ 0.0250 \\ (min 0.7721)} \\
+\bottomrule
+\end{tabular}}
+\end{table}

@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering
+\caption{Table 8 (AOI 03, PlanetScope): Timor-Leste accuracy results on 32 image(s), 1,120,018 valid pixels, 13.13% flood}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l ccc ccc ccc}
+\toprule
+ & \multicolumn{3}{c}{U-Net} & \multicolumn{3}{c}{Prithvi} & \multicolumn{3}{c}{Prithvi U-Net} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7} \cmidrule(lr){8-10}
+Loss & Avg Acc & Flood Acc & Non-flood Acc & Avg Acc & Flood Acc & Non-flood Acc & Avg Acc & Flood Acc & Non-flood Acc \\
+\midrule
+\textbf{WCE} & 0.6023 $\pm$ 0.0659 & 0.2124 $\pm$ 0.1335 & \textbf{0.9922 $\pm$ 0.0025} & 0.6515 $\pm$ 0.0205 & 0.3135 $\pm$ 0.0422 & 0.9895 $\pm$ 0.0014 & 0.5817 $\pm$ 0.0831 & 0.1701 $\pm$ 0.1697 & \textbf{0.9934 $\pm$ 0.0041} \\
+\textbf{Dice} & 0.6827 $\pm$ 0.0025 & 0.3790 $\pm$ 0.0048 & 0.9865 $\pm$ 0.0013 & \textbf{0.7565 $\pm$ 0.0029} & \textbf{0.5631 $\pm$ 0.0093} & 0.9500 $\pm$ 0.0039 & 0.6872 $\pm$ 0.0035 & 0.3903 $\pm$ 0.0063 & 0.9842 $\pm$ 0.0016 \\
+\textbf{Focal} & 0.6462 $\pm$ 0.0384 & 0.3077 $\pm$ 0.0790 & 0.9847 $\pm$ 0.0027 & 0.6550 $\pm$ 0.0123 & 0.3173 $\pm$ 0.0261 & 0.9927 $\pm$ 0.0015 & 0.6426 $\pm$ 0.0624 & 0.3014 $\pm$ 0.1265 & 0.9838 $\pm$ 0.0041 \\
+\textbf{Tversky} & \textbf{0.6923 $\pm$ 0.0071} & \textbf{0.4041 $\pm$ 0.0154} & 0.9804 $\pm$ 0.0026 & 0.7434 $\pm$ 0.0038 & 0.5277 $\pm$ 0.0102 & 0.9591 $\pm$ 0.0032 & \textbf{0.6966 $\pm$ 0.0037} & \textbf{0.4174 $\pm$ 0.0079} & 0.9759 $\pm$ 0.0042 \\
+\textbf{Lovasz} & 0.6855 $\pm$ 0.0043 & 0.3865 $\pm$ 0.0100 & 0.9845 $\pm$ 0.0022 & 0.5939 $\pm$ 0.0859 & 0.1915 $\pm$ 0.1753 & \textbf{0.9963 $\pm$ 0.0037} & 0.6820 $\pm$ 0.0132 & 0.3816 $\pm$ 0.0247 & 0.9824 $\pm$ 0.0038 \\
+\bottomrule
+\end{tabular}}
+\end{table}

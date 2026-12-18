@@ -1,0 +1,4 @@
+GPU: RTX 5080 (16gb VRAM)
+CPU: i7-14700K
+CUDA Version: ?
+CUDA Determinism (For reproducibility): Yes

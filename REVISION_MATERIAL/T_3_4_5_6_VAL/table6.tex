@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering
+\caption{Table 6: Out-of-sample accuracy results (Bolivia).}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l ccc ccc ccc}
+\toprule
+ & \multicolumn{3}{c}{U-Net} & \multicolumn{3}{c}{Prithvi} & \multicolumn{3}{c}{Prithvi U-Net} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7} \cmidrule(lr){8-10}
+Loss & Avg Acc & Flood Acc & Non-flood Acc & Avg Acc & Flood Acc & Non-flood Acc & Avg Acc & Flood Acc & Non-flood Acc \\
+\midrule
+\textbf{WCE} & 0.8545 $\pm$ 0.0334 & 0.7135 $\pm$ 0.0679 & \textbf{0.9956 $\pm$ 0.0014} & 0.8427 $\pm$ 0.0471 & 0.6972 $\pm$ 0.0955 & 0.9881 $\pm$ 0.0018 & 0.7945 $\pm$ 0.1647 & 0.5922 $\pm$ 0.3313 & \textbf{0.9969 $\pm$ 0.0019} \\
+\textbf{Dice} & 0.8965 $\pm$ 0.0126 & 0.8051 $\pm$ 0.0271 & 0.9879 $\pm$ 0.0022 & \textbf{0.9364 $\pm$ 0.0004} & \textbf{0.9277 $\pm$ 0.0046} & 0.9451 $\pm$ 0.0043 & 0.9021 $\pm$ 0.0148 & 0.8174 $\pm$ 0.0332 & 0.9869 $\pm$ 0.0037 \\
+\textbf{Focal} & 0.9098 $\pm$ 0.0260 & 0.8336 $\pm$ 0.0559 & 0.9859 $\pm$ 0.0045 & 0.8397 $\pm$ 0.0318 & 0.6855 $\pm$ 0.0650 & 0.9940 $\pm$ 0.0016 & 0.9115 $\pm$ 0.0239 & 0.8355 $\pm$ 0.0539 & 0.9874 $\pm$ 0.0063 \\
+\textbf{Tversky} & \textbf{0.9192 $\pm$ 0.0135} & \textbf{0.8603 $\pm$ 0.0297} & 0.9782 $\pm$ 0.0031 & 0.9332 $\pm$ 0.0018 & 0.9102 $\pm$ 0.0061 & 0.9563 $\pm$ 0.0035 & \textbf{0.9246 $\pm$ 0.0073} & \textbf{0.8731 $\pm$ 0.0224} & 0.9761 $\pm$ 0.0079 \\
+\textbf{Lovasz} & 0.9046 $\pm$ 0.0092 & 0.8233 $\pm$ 0.0192 & 0.9858 $\pm$ 0.0028 & 0.6959 $\pm$ 0.1818 & 0.3949 $\pm$ 0.3668 & \textbf{0.9969 $\pm$ 0.0035} & 0.9155 $\pm$ 0.0156 & 0.8470 $\pm$ 0.0348 & 0.9841 $\pm$ 0.0040 \\
+\bottomrule
+\end{tabular}}
+\end{table}

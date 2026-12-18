@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering
+\caption{Table 8: Timor-Leste accuracy results.}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l ccc ccc ccc}
+\toprule
+ & \multicolumn{3}{c}{U-Net} & \multicolumn{3}{c}{Prithvi} & \multicolumn{3}{c}{Prithvi U-Net} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7} \cmidrule(lr){8-10}
+Loss & Avg Acc & Flood Acc & Non-flood Acc & Avg Acc & Flood Acc & Non-flood Acc & Avg Acc & Flood Acc & Non-flood Acc \\
+\midrule
+\textbf{WCE} & 0.7043 $\pm$ 0.0555 & 0.4126 $\pm$ 0.1119 & \textbf{0.9960 $\pm$ 0.0011} & 0.7180 $\pm$ 0.0294 & 0.4406 $\pm$ 0.0591 & 0.9954 $\pm$ 0.0006 & 0.6707 $\pm$ 0.1009 & 0.3447 $\pm$ 0.2037 & \textbf{0.9967 $\pm$ 0.0020} \\
+\textbf{Dice} & 0.7655 $\pm$ 0.0062 & 0.5380 $\pm$ 0.0126 & 0.9930 $\pm$ 0.0007 & \textbf{0.8565 $\pm$ 0.0023} & \textbf{0.7428 $\pm$ 0.0065} & 0.9703 $\pm$ 0.0023 & 0.7705 $\pm$ 0.0016 & 0.5492 $\pm$ 0.0034 & 0.9918 $\pm$ 0.0007 \\
+\textbf{Focal} & 0.7518 $\pm$ 0.0134 & 0.5114 $\pm$ 0.0275 & 0.9921 $\pm$ 0.0010 & 0.7216 $\pm$ 0.0183 & 0.4463 $\pm$ 0.0371 & 0.9969 $\pm$ 0.0007 & 0.7510 $\pm$ 0.0277 & 0.5102 $\pm$ 0.0566 & 0.9919 $\pm$ 0.0020 \\
+\textbf{Tversky} & \textbf{0.7760 $\pm$ 0.0137} & \textbf{0.5626 $\pm$ 0.0280} & 0.9895 $\pm$ 0.0014 & 0.8466 $\pm$ 0.0031 & 0.7165 $\pm$ 0.0074 & 0.9766 $\pm$ 0.0017 & \textbf{0.7816 $\pm$ 0.0059} & \textbf{0.5757 $\pm$ 0.0125} & 0.9875 $\pm$ 0.0019 \\
+\textbf{Lovasz} & 0.7699 $\pm$ 0.0076 & 0.5481 $\pm$ 0.0157 & 0.9918 $\pm$ 0.0013 & 0.6327 $\pm$ 0.1215 & 0.2670 $\pm$ 0.2446 & \textbf{0.9984 $\pm$ 0.0016} & 0.7711 $\pm$ 0.0074 & 0.5512 $\pm$ 0.0150 & 0.9909 $\pm$ 0.0017 \\
+\bottomrule
+\end{tabular}}
+\end{table}

@@ -12,6 +12,17 @@ For every checkpoint the confusion matrix is pooled over all clear, annotated Ti
 (cloud and no-data pixels are excluded), and the metrics are computed from it. Each table cell is
 mean ± std over the seeds (sample std, ddof=1). The best mean per column is shown in bold.
 
+Two modes:
+  default  : one pooled set of Tables 7 / 8 over all AOIs.
+  --mode_2 : inference is evaluated separately for every entry of the SATS dict (one AOI = one
+             satellite/sensor). For each AOI a dedicated, labelled Table 7 and Table 8 is written
+             (caption carries satellite, #images, #valid pixels and flood share), plus a summary
+             table (best loss per model per AOI) and a long-format CSV. All AOIs are evaluated in a
+             single pass per checkpoint (confusion matrices are accumulated per AOI).
+  --efficient_mode_2 : like --mode_2, but instead of writing many individual tables, generates
+             a single comprehensive figure summarizing all AOIs and both metrics in a compact,
+             publication-friendly layout.
+
 Checkpoints are read from (as written by train.py):
     <logs_dir>/Bolivia_<E>E_<LOSS...>_seeds_<tag>/seed_<seed>/<model>/models/model_final.pt
 
@@ -19,12 +30,20 @@ Usage:
     python infer_timor.py                       # full run (resumes if results already exist)
     python infer_timor.py --tables_only         # rebuild the tables from saved results, no inference
     python infer_timor.py --aoi 05              # restrict to one AOI
+    python infer_timor.py --mode_2              # per-AOI / per-satellite tables
+    python infer_timor.py --mode_2 --tables_only
+    python infer_timor.py --efficient_mode_2    # single summary figure (implies --mode_2)
     python infer_timor.py --save_vis            # also save comparison images for one (loss, seed)
 
 Outputs (in --output_path):
-    timor_per_seed_results.json        every per-seed metric + confusion matrix (also used for --resume)
-    table7.(png|csv|md|tex), table8.(png|csv|md|tex)
-    timor_all_results_long.csv
+    default : timor_per_seed_results.json, table7.(png|csv|md|tex), table8.(png|csv|md|tex),
+              timor_all_results_long.csv
+    mode_2  : timor_per_aoi_results.json,
+              table7_AOI<id>_<satellite>.(png|csv|md|tex), table8_AOI<id>_<satellite>.(png|csv|md|tex),
+              summary_best_loss_per_aoi.(csv|md), timor_per_aoi_results_long.csv
+    efficient_mode_2 : timor_per_aoi_results.json,
+              efficient_summary_table7_8.png, efficient_summary_table7_8.pdf,
+              summary_best_loss_per_aoi.(csv|md), timor_per_aoi_results_long.csv
 """
 import os
 import sys
@@ -41,15 +60,13 @@ from PIL import Image, ImageDraw, ImageFont
 from torchvision import transforms
 from tqdm import tqdm
 
-# train.py uses models.prithvi.*; older layouts used models.* directly
-try:
-    from models.prithvi.u_net import UNet
-    from models.prithvi.prithvi_segmenter import PritviSegmenter
-    from models.prithvi.prithvi_unet import PrithviUNet
-except ImportError:
-    from models.u_net import UNet
-    from models.prithvi_segmenter import PritviSegmenter
-    from models.prithvi_unet import PrithviUNet
+# make `models.*` importable the same way it is when running train.py from exp/
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "exp"))
+
+ 
+from exp.models.prithvi.u_net import UNet
+from exp.models.prithvi.prithvi_segmenter import PritviSegmenter
+from exp.models.prithvi.prithvi_unet import PrithviUNet
 
 logging.basicConfig(
     level=logging.INFO,
@@ -84,6 +101,17 @@ TABLES = {
 }
 METRIC_KEYS = ['IOU_floods', 'IOU_non_floods', 'Avg_IOU', 'ACC_floods', 'ACC_non_floods', 'Avg_ACC']
 
+
+SATS = {
+    "EMSR507_AOI01_DEL_PRODUCT": "Pleiades-1A-1B",
+    "EMSR507_AOI02_DEL_PRODUCT": "PlanetScope",
+    "EMSR507_AOI03_DEL_PRODUCT": "PlanetScope",
+    "EMSR507_AOI05_DEL_PRODUCT": "Sentinel-2",
+    "EMSR507_AOI07_GRA_PRODUCT": "PlanetScope"
+}
+# AOI id ("01", "02", ...) -> satellite, derived from SATS (used by --mode_2)
+AOI_SAT = {k.split('_')[1].replace('AOI', ''): v for k, v in SATS.items()}
+
 # Ground Truth Specification:
 # Band 0 (Cloud/Validity Mask):  0 -> Ignore (no-data), 1 -> Valid clear land, 2 -> Cloud
 # Band 1 (Flood Annotation):     0 -> Ignore (no-data), 1 -> Non-Flood,        2 -> Flood
@@ -116,6 +144,12 @@ def parse_arguments():
     p.add_argument('--weights_path', type=str, default='./Prithvi_EO_V1_100M/Prithvi_EO_V1_100M.pt',
                    help='Prithvi pretrained weights (same file train.py uses).')
     p.add_argument('--aoi', type=str, default='all', help='Which AOI to process: all, 01, 02, 03, 05, 07')
+    p.add_argument('--mode_2', action='store_true',
+                   help='Evaluate separately for every SATS entry (AOI/satellite) and write a dedicated, '
+                        'informative Table 7 / Table 8 per AOI plus a summary table.')
+    p.add_argument('--efficient_mode_2', action='store_true',
+                   help='Like --mode_2, but instead of many individual tables, generate a single '
+                        'comprehensive figure summarizing all AOIs. Implies --mode_2.')
 
     # Which trained models to evaluate (must match the train.py runs)
     p.add_argument('--version', type=str, default='Table_3_4_5_6', help='--version used for the train.py runs.')
@@ -144,6 +178,9 @@ def parse_arguments():
     args = p.parse_args()
     if args.logs_dir is None:
         args.logs_dir = f'./logs/{args.version}'
+    # --efficient_mode_2 implies --mode_2
+    if args.efficient_mode_2:
+        args.mode_2 = True
     return args
 
 
@@ -535,6 +572,25 @@ def evaluate_checkpoint(model, store, device, desc):
     return total
 
 
+def evaluate_checkpoint_per_aoi(model, store, device, desc):
+    """mode_2: one pass over all images, confusion matrix accumulated separately for every AOI."""
+    per_aoi = {}
+    for i in tqdm(range(len(store)), desc=desc, leave=False):
+        loaded = store.load(i)
+        if loaded is None:
+            continue
+        image, mask = loaded
+        aoi = store.items[i][0]
+        pred = segment_image_with_sliding_window(model, image.to(device), (INPUT_SIZE, INPUT_SIZE),
+                                                 (128, 128), device).cpu().numpy()
+        cm = accumulate_confusion_matrix(pred, mask)
+        tot = per_aoi.setdefault(aoi, {'TP': 0, 'FP': 0, 'TN': 0, 'FN': 0, 'valid_pixels': 0, 'n_images': 0})
+        for k in ('TP', 'FP', 'TN', 'FN', 'valid_pixels'):
+            tot[k] += cm[k]
+        tot['n_images'] += 1
+    return per_aoi
+
+
 def free_memory(device):
     if device.type == 'cuda':
         torch.cuda.empty_cache()
@@ -575,6 +631,45 @@ def run_inference(args, store, device, results, results_path):
                 results.setdefault(loss, {}).setdefault(model_type, {})[str(seed)] = {
                     'metrics': {k: float(v) for k, v in metrics.items()},
                     'confusion_matrix': cm,
+                    'checkpoint': ckpt,
+                }
+                save_json(results, results_path)   # incremental save -> safe to resume
+
+                del model
+                free_memory(device)
+
+
+def run_inference_mode2(args, store, device, results, results_path):
+    """mode_2: results[loss][model][seed] = {'per_aoi': {aoi: {'metrics', 'confusion_matrix'}}, 'checkpoint'}."""
+    total = len(args.losses) * len(args.models) * len(args.seeds)
+    done = 0
+    for loss in args.losses:
+        for model_type in args.models:
+            for seed in args.seeds:
+                done += 1
+                tag = f'[{done}/{total}] {loss}/{model_type}/seed {seed}'
+                if str(seed) in results.get(loss, {}).get(model_type, {}):
+                    logger.info(f'{tag}: already done, skipping')
+                    continue
+                ckpt = find_checkpoint(args, loss, model_type, seed)
+                if ckpt is None:
+                    logger.warning(f'{tag}: checkpoint not found under {get_run_dir(args, loss)}')
+                    continue
+
+                logger.info(f'{tag}: {ckpt}')
+                model = load_model(model_type, ckpt, device, args.weights_path)
+                per_aoi_cm = evaluate_checkpoint_per_aoi(model, store, device, tag)
+
+                per_aoi = {}
+                for aoi, cm in sorted(per_aoi_cm.items()):
+                    metrics = calculate_metrics_from_confusion(cm)
+                    per_aoi[aoi] = {'metrics': {k: float(v) for k, v in metrics.items()}, 'confusion_matrix': cm}
+                    logger.info(f'{tag}: AOI {aoi} ({AOI_SAT.get(aoi, "?")}): '
+                                f'Avg IoU {metrics["Avg_IOU"]:.4f} (flood {metrics["IOU_floods"]:.4f}) | '
+                                f'Avg Acc {metrics["Avg_ACC"]:.4f} (flood {metrics["ACC_floods"]:.4f})')
+
+                results.setdefault(loss, {}).setdefault(model_type, {})[str(seed)] = {
+                    'per_aoi': per_aoi,
                     'checkpoint': ckpt,
                 }
                 save_json(results, results_path)   # incremental save -> safe to resume
@@ -699,7 +794,7 @@ def write_latex(path, grid, best, metrics, caption):
         f.write("\n".join(out) + "\n")
 
 
-def write_png(path, grid, best, metrics, dpi=200):
+def write_png(path, grid, best, metrics, dpi=200, title=None):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -736,6 +831,8 @@ def write_png(path, grid, best, metrics, dpi=200):
                 box(w_loss + (mi * n + ki) * w_cell, y, w_cell, h_row, cell_text(c),
                     bold=is_best(c, best[m][k]), size=11)
 
+    if title:
+        fig.suptitle(title, fontsize=14, fontweight="bold", y=1.02)
     fig.savefig(path, dpi=dpi, bbox_inches="tight", facecolor="white")
     plt.close(fig)
 
@@ -772,11 +869,301 @@ def make_tables(args, results):
     write_long_csv(os.path.join(args.output_path, 'timor_all_results_long.csv'), results)
 
 
+# --------------------------------------------------------------------------- mode_2 tables (per AOI / satellite)
+def aoi_view(results, aoi):
+    """Re-shape mode_2 results into the results[loss][model][seed]['metrics'] layout for one AOI."""
+    view = {}
+    for loss, models in results.items():
+        for m, seeds in models.items():
+            for s, r in seeds.items():
+                entry = r.get('per_aoi', {}).get(aoi)
+                if entry is not None:
+                    view.setdefault(loss, {}).setdefault(m, {})[s] = {'metrics': entry['metrics']}
+    return view
+
+
+def aoi_stats(results, aoi):
+    """Dataset facts for an AOI (identical for every checkpoint): images, valid pixels, flood pixels."""
+    for models in results.values():
+        for seeds in models.values():
+            for r in seeds.values():
+                entry = r.get('per_aoi', {}).get(aoi)
+                if entry is not None:
+                    cm = entry['confusion_matrix']
+                    flood = cm['TP'] + cm['FN']
+                    valid = cm['valid_pixels']
+                    return {'n_images': cm.get('n_images', 0), 'valid_pixels': valid, 'flood_pixels': flood,
+                            'flood_pct': 100.0 * flood / valid if valid else 0.0}
+    return {'n_images': 0, 'valid_pixels': 0, 'flood_pixels': 0, 'flood_pct': 0.0}
+
+
+def aoi_caption(num, spec, aoi, stats):
+    sat = AOI_SAT.get(aoi, "unknown")
+    kind = "IoU" if num == 7 else "accuracy"
+    return (f"Table {num} (AOI {aoi}, {sat}): Timor-Leste {kind} results on {stats['n_images']} image(s), "
+            f"{stats['valid_pixels']:,} valid pixels, {stats['flood_pct']:.2f}% flood")
+
+
+def write_summary_mode2(args, results, aois):
+    header = ["AOI", "Satellite", "Images", "Valid pixels", "Flood %"] + \
+             [f"{ml}: best loss (Avg IoU ± std | Flood IoU)" for _, ml in MODELS]
+    rows = []
+    for aoi in aois:
+        view, st = aoi_view(results, aoi), aoi_stats(results, aoi)
+        row = [aoi, AOI_SAT.get(aoi, "unknown"), st['n_images'], f"{st['valid_pixels']:,}", f"{st['flood_pct']:.2f}"]
+        for m, _ in MODELS:
+            cands = []
+            for loss, ll in LOSSES:
+                c = get_cell(view, loss, m, 'Avg_IOU')
+                if c is not None:
+                    cands.append((c[0], c[1], ll, loss))
+            if not cands:
+                row.append("n/a")
+                continue
+            mean, std, ll, loss = max(cands, key=lambda t: t[0])
+            f = get_cell(view, loss, m, 'IOU_floods')
+            row.append(f"{ll}: {mean:.4f} ± {std:.4f} | {f[0]:.4f}")
+        rows.append(row)
+
+    base = os.path.join(args.output_path, 'summary_best_loss_per_aoi')
+    with open(base + '.csv', 'w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow(header)
+        w.writerows(rows)
+    lines = ["**Summary: best loss per model for every AOI / satellite (ranked by mean Avg IoU over seeds)**", "",
+             "| " + " | ".join(header) + " |", "|" + "|".join(["---"] * len(header)) + "|"]
+    lines += ["| " + " | ".join(str(c) for c in r) + " |" for r in rows]
+    with open(base + '.md', 'w') as f:
+        f.write("\n".join(lines) + "\n")
+    logger.info(f'Saved summary -> {base}.(csv|md)')
+
+
+def write_long_csv_mode2(path, results, aois):
+    with open(path, 'w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow(["aoi", "satellite", "loss", "model", "metric", "mean", "std", "n_seeds", "per_seed"])
+        for aoi in aois:
+            view = aoi_view(results, aoi)
+            for loss, ll in LOSSES:
+                for m, ml in MODELS:
+                    for k in METRIC_KEYS:
+                        c = get_cell(view, loss, m, k)
+                        if c is not None:
+                            w.writerow([aoi, AOI_SAT.get(aoi, "unknown"), ll, ml, k, c[0], c[1], c[2],
+                                        json.dumps(c[3])])
+
+
+def make_tables_mode2(args, results):
+    aois = sorted({aoi for models in results.values() for seeds in models.values()
+                   for r in seeds.values() for aoi in r.get('per_aoi', {})})
+    if not aois:
+        sys.exit('No per-AOI results available - nothing to tabulate.')
+
+    if args.efficient_mode_2:
+        write_efficient_summary(args, results, aois)
+        write_summary_mode2(args, results, aois)
+        write_long_csv_mode2(os.path.join(args.output_path, 'timor_per_aoi_results_long.csv'), results, aois)
+        return
+
+    for aoi in aois:
+        sat = AOI_SAT.get(aoi, "unknown")
+        view, stats = aoi_view(results, aoi), aoi_stats(results, aoi)
+        for loss, ll in LOSSES:
+            for m, ml in MODELS:
+                n = len(view.get(loss, {}).get(m, {}))
+                if n == 0:
+                    logger.warning(f'AOI {aoi}: no results for {ll} / {ml}')
+                elif n < len(args.seeds):
+                    logger.warning(f'AOI {aoi}: {ll} / {ml}: only {n}/{len(args.seeds)} seeds')
+
+        for num, spec in TABLES.items():
+            caption = aoi_caption(num, spec, aoi, stats)
+            grid, best = build_grid(view, spec['metrics'])
+            base = os.path.join(args.output_path, f'table{num}_AOI{aoi}_{sat}')
+            write_csv(base + '.csv', grid, spec['metrics'])
+            write_markdown(base + '.md', grid, best, spec['metrics'], caption)
+            write_latex(base + '.tex', grid, best, spec['metrics'], caption)
+            write_png(base + '.png', grid, best, spec['metrics'], dpi=args.dpi, title=caption)
+            logger.info(f'Saved {caption} -> {base}.(png|csv|md|tex)')
+
+    write_summary_mode2(args, results, aois)
+    write_long_csv_mode2(os.path.join(args.output_path, 'timor_per_aoi_results_long.csv'), results, aois)
+
+
+# --------------------------------------------------------------------------- efficient mode_2 single figure
+def write_efficient_summary(args, results, aois):
+    """
+    Generate a single, compact, publication-friendly figure that summarizes the per-AOI
+    results for both Table 7 (IoU) and Table 8 (accuracy) in one plot.
+
+    Layout:
+      - Rows    = AOIs (satellite label + dataset stats)
+      - Columns = Models (U-Net, Prithvi, Prithvi U-Net)
+      - Each cell shows a small grouped bar chart: x-axis = losses, y-axis = metric value,
+        with two bars per loss (Avg IoU and Flood IoU for Table 7; Avg Acc and Flood Acc for Table 8).
+      - Bars are colored by LOSS (x-axis category), and the two metrics within a loss group are
+        distinguished by alpha/hatch (solid = Avg, lighter/hatched = Flood).
+      - A second figure is produced for the accuracy metrics (Table 8).
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Patch
+
+    loss_labels = [ll for _, ll in LOSSES]
+    loss_colors = plt.cm.tab10(np.linspace(0, 1, len(LOSSES)))
+    # Distinguish the two metrics within each loss group by style, not color
+    metric_styles = [
+        dict(alpha=0.95, hatch=None),   # Avg  -> solid
+        dict(alpha=0.55, hatch="//"),   # Flood -> lighter + hatched
+    ]
+
+    bar_width = 0.38
+    x_pos = np.arange(len(LOSSES))
+    metrics_spec = [
+        (7, [("Avg_IOU", "Avg IoU"), ("IOU_floods", "Flood IoU")], "IoU"),
+        (8, [("Avg_ACC", "Avg Acc"), ("ACC_floods", "Flood Acc")], "Accuracy"),
+    ]
+
+    for table_num, metrics, metric_kind in metrics_spec:
+        fig, axes = plt.subplots(len(aois), len(MODELS),
+                                 figsize=(4.2 * len(MODELS), 2.6 * len(aois)),
+                                 squeeze=False, sharey=True)
+
+        for r, aoi in enumerate(aois):
+            view = aoi_view(results, aoi)
+            for c, (m, ml) in enumerate(MODELS):
+                ax = axes[r, c]
+                # Collect means/stds for both metrics for this (aoi, model)
+                per_metric = []
+                for (k, mtl) in metrics:
+                    means, stds = [], []
+                    for loss, _ in LOSSES:
+                        cell = get_cell(view, loss, m, k)
+                        if cell is None:
+                            means.append(0.0)
+                            stds.append(0.0)
+                        else:
+                            means.append(cell[0])
+                            stds.append(cell[1])
+                    per_metric.append((mtl, means, stds))
+
+                # Best loss index per metric (for black-edge highlight)
+                best_idx_per_metric = [int(np.argmax(means)) if means else -1
+                                       for _, means, _ in per_metric]
+
+                for mi, (mtl, means, stds) in enumerate(per_metric):
+                    offset = (mi - 0.5) * bar_width
+                    for li, (loss, _) in enumerate(LOSSES):
+                        bar = ax.bar(x_pos[li] + offset, means[li], bar_width,
+                                     yerr=stds[li], capsize=2,
+                                     color=loss_colors[li],
+                                     **metric_styles[mi])
+                        # black-edge highlight for the best loss of this metric
+                        if li == best_idx_per_metric[mi]:
+                            bar[0].set_edgecolor("black")
+                            bar[0].set_linewidth(1.5)
+
+                ax.set_xticks(x_pos)
+                ax.set_xticklabels(loss_labels, rotation=25, ha="right", fontsize=8)
+                ax.set_ylim(0, 1.0)
+                ax.grid(axis="y", linestyle="--", alpha=0.4)
+                if r == 0:
+                    ax.set_title(f"{ml}", fontsize=12, fontweight="bold")
+                if c == 0:
+                    sat = AOI_SAT.get(aoi, "unknown")
+                    ax.set_ylabel(f"AOI {aoi}\n({sat})\n{metric_kind}", fontsize=9,
+                                  fontweight="bold")
+                if r == len(aois) - 1 and c == 0:
+                    ax.set_xlabel("Loss", fontsize=9)
+
+        # Figure-level legend: one entry per loss (color) + one per metric (style)
+        loss_handles = [Patch(facecolor=loss_colors[i], label=ll)
+                        for i, (_, ll) in enumerate(LOSSES)]
+        metric_handles = [
+            Patch(facecolor="gray", alpha=metric_styles[0]["alpha"],
+                  label=metrics[0][1]),
+            Patch(facecolor="gray", alpha=metric_styles[1]["alpha"],
+                  hatch=metric_styles[1]["hatch"], label=metrics[1][1]),
+        ]
+        fig.legend(handles=loss_handles + metric_handles, loc="upper center",
+                   ncol=len(loss_handles) + len(metric_handles), fontsize=8,
+                   frameon=True, bbox_to_anchor=(0.5, 1.04))
+        fig.suptitle(f"Timor-Leste per-AOI {metric_kind} "
+                     f"(mean ± std over seeds; best loss per model/metric)",
+                     fontsize=13, fontweight="bold", y=1.08)
+        fig.tight_layout(rect=[0, 0, 1, 0.98])
+
+        base = os.path.join(args.output_path, f'efficient_summary_table{table_num}')
+        fig.savefig(base + '.png', dpi=args.dpi, bbox_inches="tight", facecolor="white")
+        try:
+            fig.savefig(base + '.pdf', bbox_inches="tight", facecolor="white")
+        except Exception as e:
+            logger.warning(f'Could not save PDF for efficient summary: {e}')
+        plt.close(fig)
+        logger.info(f'Saved efficient {metric_kind} summary -> {base}.(png|pdf)')
+
+    # Also produce a compact "best loss" table as a heatmap-style figure
+    write_best_loss_heatmap(args, results, aois)
+
+
+def write_best_loss_heatmap(args, results, aois):
+    """Compact heatmap: rows=AOI, cols=model, cell=best-loss name & Avg IoU value."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    n_aois, n_models = len(aois), len(MODELS)
+    fig, ax = plt.subplots(figsize=(3.5 * n_models, 0.9 * n_aois + 1.2))
+    ax.set_xlim(0, n_models)
+    ax.set_ylim(0, n_aois)
+    ax.invert_yaxis()
+    ax.axis("off")
+
+    # Column headers
+    for c, (_, ml) in enumerate(MODELS):
+        ax.text(c + 0.5, -0.3, ml, ha="center", va="center",
+                fontsize=11, fontweight="bold")
+
+    for r, aoi in enumerate(aois):
+        sat = AOI_SAT.get(aoi, "unknown")
+        ax.text(-0.1, r + 0.5, f"AOI {aoi}\n({sat})", ha="right", va="center",
+                fontsize=9, fontweight="bold")
+        view = aoi_view(results, aoi)
+        for c, (m, _) in enumerate(MODELS):
+            cands = []
+            for loss, ll in LOSSES:
+                cell = get_cell(view, loss, m, 'Avg_IOU')
+                if cell is not None:
+                    cands.append((cell[0], cell[1], ll))
+            if cands:
+                mean, std, ll = max(cands, key=lambda t: t[0])
+                text = f"{ll}\n{mean:.3f}±{std:.3f}"
+                color = "#c6e2ff" if mean > 0.5 else "#ffe4b5"
+            else:
+                text = "n/a"
+                color = "#dddddd"
+            ax.add_patch(plt.Rectangle((c, r), 1, 1, facecolor=color, edgecolor="white", linewidth=2))
+            ax.text(c + 0.5, r + 0.5, text, ha="center", va="center", fontsize=9)
+
+    ax.set_title("Best loss per model (Avg IoU ± std) per AOI", fontsize=12, fontweight="bold")
+    fig.tight_layout()
+    base = os.path.join(args.output_path, 'efficient_summary_best_loss_heatmap')
+    fig.savefig(base + '.png', dpi=args.dpi, bbox_inches="tight", facecolor="white")
+    try:
+        fig.savefig(base + '.pdf', bbox_inches="tight", facecolor="white")
+    except Exception as e:
+        logger.warning(f'Could not save best-loss PDF: {e}')
+    plt.close(fig)
+    logger.info(f'Saved best-loss heatmap -> {base}.(png|pdf)')
+
+
 # --------------------------------------------------------------------------- main
 def main():
     args = parse_arguments()
     os.makedirs(args.output_path, exist_ok=True)
-    results_path = os.path.join(args.output_path, 'timor_per_seed_results.json')
+    results_name = 'timor_per_aoi_results.json' if args.mode_2 else 'timor_per_seed_results.json'
+    results_path = os.path.join(args.output_path, results_name)
 
     results = {}
     if os.path.exists(results_path) and not args.fresh:
@@ -790,13 +1177,19 @@ def main():
         logger.info(f'Using device: {device}')
 
         store = build_store(args)
-        run_inference(args, store, device, results, results_path)
+        if args.mode_2:
+            run_inference_mode2(args, store, device, results, results_path)
+        else:
+            run_inference(args, store, device, results, results_path)
         if args.save_vis:
             save_visualizations(args, store, device)
 
     if not results:
         sys.exit('No results available - nothing to tabulate.')
-    make_tables(args, results)
+    if args.mode_2:
+        make_tables_mode2(args, results)
+    else:
+        make_tables(args, results)
 
 
 if __name__ == '__main__':

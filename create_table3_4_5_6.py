@@ -2,8 +2,8 @@
 """
 Build Tables 3-6 (seed-aggregated, mean ± std) from the JSON files written by train.py.
 
-    Table 3: In-sample IoU            (test_metrics)
-    Table 4: In-sample accuracy       (test_metrics)
+    Table 3: In-sample IoU            (test_metrics, or validation_metrics with --validation)
+    Table 4: In-sample accuracy       (test_metrics, or validation_metrics with --validation)
     Table 5: Out-of-sample IoU        (bolivia_metrics)
     Table 6: Out-of-sample accuracy   (bolivia_metrics)
 
@@ -11,6 +11,7 @@ Usage (from the repo root, after the five train.py runs have finished):
 
     python make_tables.py
     python make_tables.py --logs-dir ./logs/Table_3_4_5_6 --out-dir ./tables
+    python make_tables.py --validation        # in-sample tables use "validation_metrics"
 
 Each cell is  mean ± std  over the seeds (std = sample std, ddof=1, computed from the
 per-seed values stored in the JSON). The best mean per column (i.e. per model and
@@ -18,6 +19,9 @@ metric, across losses) is shown in bold, as in the reference tables.
 
 Outputs per table N: tableN.png, tableN.csv, tableN.md, tableN.tex
 Plus: all_results_long.csv (every mean/std/per-seed value).
+
+With --validation and no explicit --out-dir, outputs go to <logs-dir>/tables_validation
+so the test-based tables are not overwritten.
 """
 import argparse
 import json
@@ -53,6 +57,26 @@ TABLES = {
     5: dict(split="bolivia_metrics", metrics=IOU_METRICS, caption="Table 5: Out-of-sample IoU results (Bolivia)."),
     6: dict(split="bolivia_metrics", metrics=ACC_METRICS, caption="Table 6: Out-of-sample accuracy results (Bolivia)."),
 }
+
+TEST_SPLIT = "test_metrics"
+VALIDATION_SPLIT = "validation_metrics"
+OUT_OF_SAMPLE_SPLIT = "bolivia_metrics"
+
+
+def get_tables(use_validation: bool = False):
+    """Return the table specs; with use_validation, the in-sample split becomes validation_metrics."""
+    if not use_validation:
+        return {num: dict(spec) for num, spec in TABLES.items()}
+    tables = {}
+    for num, spec in TABLES.items():
+        spec = dict(spec)
+        if spec["split"] == TEST_SPLIT:
+            spec["split"] = VALIDATION_SPLIT
+            spec["caption"] = (spec["caption"]
+                               .replace("In-sample test accuracy", "In-sample validation accuracy")
+                               .replace("In-sample IoU results", "In-sample validation IoU results"))
+        tables[num] = spec
+    return tables
 
 
 # --------------------------------------------------------------------------- loading
@@ -92,6 +116,10 @@ def get_stat(entry, split, metric):
     return float(m["mean"]), float(m.get("std", 0.0)), len(per_seed) if per_seed else 1, per_seed or []
 
 
+def has_split(entry, split):
+    return split in entry.get("aggregate", {})
+
+
 def build_grid(results, spec):
     """grid[loss][model][metric] = (mean, std) or None ; best[model][metric] = max mean."""
     grid = {}
@@ -100,6 +128,9 @@ def build_grid(results, spec):
         for model, _ in MODELS:
             grid[loss][model] = {}
             item = results.get(loss, {}).get(model)
+            if item is not None and not has_split(item[0], spec["split"]):
+                print(f"[warn] {loss}/{model}: no '{spec['split']}' in {item[1].name}", file=sys.stderr)
+                item = None
             for metric, _ in spec["metrics"]:
                 if item is None:
                     grid[loss][model][metric] = None
@@ -223,7 +254,7 @@ def write_png(path, grid, best, spec, dpi=200):
     plt.close(fig)
 
 
-def write_long_csv(path, results):
+def write_long_csv(path, results, in_sample_split):
     rows = []
     for loss, ll in LOSSES:
         for model, ml in MODELS:
@@ -231,7 +262,9 @@ def write_long_csv(path, results):
             if item is None:
                 continue
             entry, src = item
-            for split in ("test_metrics", "bolivia_metrics"):
+            for split in (in_sample_split, OUT_OF_SAMPLE_SPLIT):
+                if not has_split(entry, split):
+                    continue
                 for metric in entry["aggregate"][split]:
                     mean, std, n, per_seed = get_stat(entry, split, metric)
                     rows.append(dict(loss=ll, model=ml, split=split, metric=metric, mean=mean, std=std,
@@ -242,20 +275,31 @@ def write_long_csv(path, results):
 # --------------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(description="Generate Tables 3-6 from train.py result JSONs.")
-    ap.add_argument("--logs-dir", default="./logs_real/Table_3_4_5_6", help="Directory searched recursively for result JSONs.")
-    ap.add_argument("--out-dir", default=None, help="Output directory (default: <logs-dir>/tables).")
+    ap.add_argument("--logs-dir", default="./logs/Table_3_4_5_6", help="Directory searched recursively for result JSONs.")
+    ap.add_argument("--out-dir", default=None,
+                    help="Output directory (default: <logs-dir>/tables, or <logs-dir>/tables_validation with --validation).")
     ap.add_argument("--seeds-tag", default="seeds_12-21-48-80-124",
                     help="Only use result files whose name contains this string ('' to disable).")
+    ap.add_argument("--validation", action="store_true",
+                    help="Use 'validation_metrics' instead of 'test_metrics' for the in-sample tables (3 and 4).")
     ap.add_argument("--dpi", type=int, default=200)
     args = ap.parse_args()
 
     logs_dir = Path(args.logs_dir)
-    out_dir = Path(args.out_dir) if args.out_dir else logs_dir / "tables"
+    if args.out_dir:
+        out_dir = Path(args.out_dir)
+    else:
+        out_dir = logs_dir / ("tables_validation" if args.validation else "tables")
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    in_sample_split = VALIDATION_SPLIT if args.validation else TEST_SPLIT
+    tables = get_tables(args.validation)
 
     results = load_results(logs_dir, args.seeds_tag or None)
     if not results:
         sys.exit(f"No result JSON files found under {logs_dir} (seeds filter: '{args.seeds_tag}').")
+
+    print(f"[info] in-sample split: {in_sample_split}")
 
     # report what was found
     for loss, ll in LOSSES:
@@ -263,11 +307,13 @@ def main():
             item = results.get(loss, {}).get(model)
             if item is None:
                 print(f"[warn] missing: {ll} / {ml}")
+            elif not has_split(item[0], in_sample_split):
+                print(f"[warn] {ll} / {ml}: '{in_sample_split}' not found in {item[1].name}")
             else:
-                n = get_stat(item[0], "test_metrics", "Avg_IOU")[2]
+                n = get_stat(item[0], in_sample_split, "Avg_IOU")[2]
                 print(f"[ok] {ll:8s} / {ml:14s} {n} seeds  <- {item[1].name}")
 
-    for num, spec in TABLES.items():
+    for num, spec in tables.items():
         grid, best = build_grid(results, spec)
         write_csv(out_dir / f"table{num}.csv", grid, spec)
         write_markdown(out_dir / f"table{num}.md", grid, best, spec)
@@ -275,7 +321,7 @@ def main():
         write_png(out_dir / f"table{num}.png", grid, best, spec, dpi=args.dpi)
         print(f"[saved] {spec['caption']} -> {out_dir}/table{num}.(png|csv|md|tex)")
 
-    write_long_csv(out_dir / "all_results_long.csv", results)
+    write_long_csv(out_dir / "all_results_long.csv", results, in_sample_split)
     print(f"[saved] {out_dir}/all_results_long.csv")
 
 

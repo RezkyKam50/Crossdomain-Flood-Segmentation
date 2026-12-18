@@ -1,0 +1,4 @@
+Type: PolynomialLR
+Power Iteration: 5
+GradScaler: No
+ 

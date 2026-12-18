@@ -1,0 +1,14 @@
+\begin{table}[t]
+\centering
+\caption{Table 13: Flood IoU Across Domains (Most Shift-Sensitive Metric)}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Experiment} & \shortstack{\textbf{Test} \\ \textbf{Flood IoU}} & \shortstack{\textbf{Bolivia} \\ \textbf{Flood IoU}} & \shortstack{\textbf{Timor} \\ \textbf{Flood IoU}} & \shortstack{\textbf{Drop} \\ \textbf{(Test $-$ Bolivia)}} & \shortstack{\textbf{Drop} \\ \textbf{(Test $-$ Timor)}} \\
+\midrule
+\shortstack{Prithvi U-Net \\ (Tversky $\alpha$=0.3, $\beta$=0.7, $\gamma$=0.75; \\ seed 48)} & 0.8133 & 0.7964 & 0.5480 & 0.0169 & 0.2653 \\
+\shortstack{U-Net \\ (Tversky $\alpha$=0.3, $\beta$=0.7, $\gamma$=2.0; \\ seed 12)} & 0.8117 & 0.7967 & 0.5199 & 0.0150 & 0.2918 \\
+\shortstack{Prithvi \\ (Tversky $\alpha$=0.3, $\beta$=0.7, $\gamma$=2.0; \\ seed 124)} & 0.7614 & 0.7391 & 0.6231 & 0.0223 & 0.1383 \\
+\bottomrule
+\end{tabular}}
+\end{table}

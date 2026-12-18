@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering
+\caption{Table 7 (AOI 05, Sentinel-2): Timor-Leste IoU results on 17 image(s), 642,960 valid pixels, 0.00% flood}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l ccc ccc ccc}
+\toprule
+ & \multicolumn{3}{c}{U-Net} & \multicolumn{3}{c}{Prithvi} & \multicolumn{3}{c}{Prithvi U-Net} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7} \cmidrule(lr){8-10}
+Loss & Avg IoU & Flood IoU & Non-flood IoU & Avg IoU & Flood IoU & Non-flood IoU & Avg IoU & Flood IoU & Non-flood IoU \\
+\midrule
+\textbf{WCE} & \textbf{0.5000 $\pm$ 0.0000} & \textbf{0.0000 $\pm$ 0.0000} & \textbf{1.0000 $\pm$ 0.0000} & 0.4999 $\pm$ 0.0001 & \textbf{0.0000 $\pm$ 0.0000} & 0.9999 $\pm$ 0.0002 & \textbf{0.5000 $\pm$ 0.0000} & \textbf{0.0000 $\pm$ 0.0000} & \textbf{1.0000 $\pm$ 0.0000} \\
+\textbf{Dice} & \textbf{0.5000 $\pm$ 0.0000} & \textbf{0.0000 $\pm$ 0.0000} & 0.9999 $\pm$ 0.0000 & 0.4974 $\pm$ 0.0007 & \textbf{0.0000 $\pm$ 0.0000} & 0.9948 $\pm$ 0.0015 & 0.4999 $\pm$ 0.0000 & \textbf{0.0000 $\pm$ 0.0000} & 0.9999 $\pm$ 0.0001 \\
+\textbf{Focal} & 0.4998 $\pm$ 0.0001 & \textbf{0.0000 $\pm$ 0.0000} & 0.9997 $\pm$ 0.0002 & \textbf{0.5000 $\pm$ 0.0000} & \textbf{0.0000 $\pm$ 0.0000} & \textbf{1.0000 $\pm$ 0.0000} & 0.4999 $\pm$ 0.0001 & \textbf{0.0000 $\pm$ 0.0000} & 0.9997 $\pm$ 0.0002 \\
+\textbf{Tversky} & 0.4998 $\pm$ 0.0002 & \textbf{0.0000 $\pm$ 0.0000} & 0.9995 $\pm$ 0.0004 & 0.4986 $\pm$ 0.0004 & \textbf{0.0000 $\pm$ 0.0000} & 0.9971 $\pm$ 0.0009 & 0.4996 $\pm$ 0.0003 & \textbf{0.0000 $\pm$ 0.0000} & 0.9993 $\pm$ 0.0006 \\
+\textbf{Lovasz} & 0.4999 $\pm$ 0.0001 & \textbf{0.0000 $\pm$ 0.0000} & 0.9998 $\pm$ 0.0002 & \textbf{0.5000 $\pm$ 0.0000} & \textbf{0.0000 $\pm$ 0.0000} & \textbf{1.0000 $\pm$ 0.0000} & 0.4999 $\pm$ 0.0000 & \textbf{0.0000 $\pm$ 0.0000} & 0.9998 $\pm$ 0.0001 \\
+\bottomrule
+\end{tabular}}
+\end{table}
