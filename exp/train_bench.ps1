@@ -1,1 +1,1 @@
-python exp/train.py --bench_mode --batch_size 12
+python exp/train.py --bench_mode --batch_size 12 --learning_rate 5e-4
