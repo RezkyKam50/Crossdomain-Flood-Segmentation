@@ -69,8 +69,7 @@ def parse_arguments():
     p.add_argument("--weights_path", default="./Prithvi_EO_V1_100M/Prithvi_EO_V1_100M.pt")
     return p.parse_args()
 
-
-# --------------------------------------------------------------------------- loading
+ 
 def load_train_results(logs_dir, seeds_tag):
     """-> {loss: {model: entry}}; the newest file wins on duplicates."""
     files = []

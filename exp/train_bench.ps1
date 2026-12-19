@@ -1,0 +1,1 @@
+python train.py --bench_mode --batch_size 4

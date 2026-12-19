@@ -1,6 +1,9 @@
 import argparse
+import gc
 import logging
+import platform
 import sys
+import time
 import torch
 import torch.nn.functional as F
 import torch.nn as nn
@@ -30,6 +33,8 @@ import pandas as pd
 import random
 
 DEFAULT_SEEDS = [124, 12, 48, 4, 112]
+
+ATTENTION_BASED_MODELS = ['prithvi', 'prithvi_unet', 'prithvi2.0_300M', 'prithvi2.0_unet_300M', 'prithvi2.0_600M', 'prithvi2.0_unet_600M']
 
 class DatasetType(Enum):
     TRAIN = 'train'
@@ -83,7 +88,15 @@ def parse_arguments():
     parser.add_argument('--combine_func', type=str, default='concat', choices=['concat', 'mul', 'add'], help='Combination function for U-Prithvi')
     parser.add_argument('--random_dropout_prob', type=float, default=2/3, help='Dropout probability for U-Prithvi')
 
-    
+    # Benchmark mode
+    parser.add_argument('--bench_mode', action='store_true',
+                        help='Run a very short benchmark (1 seed, all models unless --model_name is set) reporting '
+                             'inference time per batch, training peak GPU memory and inference peak GPU memory, then save to JSON.')
+    parser.add_argument('--bench_warmup', type=int, default=3, help='Warm-up iterations before timing (bench mode).')
+    parser.add_argument('--bench_train_steps', type=int, default=10, help='Measured training steps per phase (bench mode).')
+    parser.add_argument('--bench_infer_steps', type=int, default=30, help='Measured inference iterations (bench mode).')
+    parser.add_argument('--bench_output', type=str, default=None, help='Output JSON path for bench mode (default: ./logs/<version>/BENCH_<timestamp>.json).')
+
     return parser.parse_args()
 
 def get_number_of_trainable_parameters(model):
@@ -312,6 +325,21 @@ def test(model, loader, criterion, device):
         'std_Avg_ACC': np.std(batch_avg_acc),
     }
 
+
+def build_criterion(args, device):
+    if args.loss_func == 'diceloss':
+        return DiceLoss(device=device)
+    if args.loss_func == 'bce':
+        return nn.CrossEntropyLoss(weight=torch.tensor([args.wce_zero, args.wce_one], device=device), ignore_index=255)
+    if args.loss_func == 'focal':
+        return FocalLoss(mode="multiclass", alpha=0.25, gamma=2, ignore_index=255, reduction='mean')
+    if args.loss_func == 'lovasz':
+        return SafeLoss(LovaszLoss(mode='multiclass', per_image=False, from_logits=True, ignore_index=255))
+    if args.loss_func == 'tversky':
+        return TverskyLoss(mode='multiclass', alpha=args.tv_alpha, beta=args.tv_beta, gamma=args.tv_gamma, eps=1e-7, ignore_index=255, from_logits=True)
+    raise ValueError(f"Unsupported loss function: {args.loss_func}")
+
+
 def train_single_model(model_name, model, train_loader, valid_loader, test_loader, bolivia_loader, args, device, base_log_dir):
     logger.info(f"\n{'='*80}")
     logger.info(f"Training {model_name} (seed {args.torch_seed})")
@@ -332,21 +360,12 @@ def train_single_model(model_name, model, train_loader, valid_loader, test_loade
     
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate)
 
-    if args.loss_func == 'diceloss':
-        criterion = DiceLoss(device=device)
-    elif args.loss_func == 'bce':
-        criterion = nn.CrossEntropyLoss(weight=torch.tensor([args.wce_zero, args.wce_one], device=device), ignore_index=255)
-    elif args.loss_func == 'focal':
-        criterion = FocalLoss(mode="multiclass", alpha=0.25, gamma=2, ignore_index=255, reduction='mean')
-    elif args.loss_func == 'lovasz':
-        criterion = SafeLoss(LovaszLoss(mode='multiclass', per_image=False, from_logits=True, ignore_index=255))
-    elif args.loss_func == 'tversky':
-        criterion = TverskyLoss(mode='multiclass', alpha=args.tv_alpha, beta=args.tv_beta, gamma=args.tv_gamma, eps=1e-7, ignore_index=255, from_logits=True)
+    criterion = build_criterion(args, device)
 
     scheduler = torch.optim.lr_scheduler.PolynomialLR(optimizer, args.epochs)
     scaler = GradScaler() if device.type == 'cuda' else None
 
-    attention_based_model = ['prithvi', 'prithvi_unet', 'prithvi2.0_300M', 'prithvi2.0_unet_300M', 'prithvi2.0_600M', 'prithvi2.0_unet_600M']
+    attention_based_model = ATTENTION_BASED_MODELS
     
     # Track training metrics for averaging
     phase_1_metrics = {
@@ -570,6 +589,242 @@ def aggregate_seed_results(model_name, seed_results, seeds):
     }
 
 
+# ----------------------------------------------------------------------------
+# Benchmark mode
+# ----------------------------------------------------------------------------
+
+MB = 1024 ** 2
+
+
+def _sync(device):
+    if device.type == 'cuda':
+        torch.cuda.synchronize(device)
+    elif device.type == 'mps':
+        torch.mps.synchronize()
+
+
+def _reset_peak(device):
+    """Free cached memory and reset the CUDA peak-memory counter."""
+    gc.collect()
+    if device.type == 'cuda':
+        torch.cuda.synchronize(device)
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats(device)
+
+
+def _peak_mb(device):
+    if device.type != 'cuda':
+        return None
+    torch.cuda.synchronize(device)
+    return torch.cuda.max_memory_allocated(device) / MB
+
+
+def _allocated_mb(device):
+    if device.type != 'cuda':
+        return None
+    torch.cuda.synchronize(device)
+    return torch.cuda.memory_allocated(device) / MB
+
+
+def _time_stats_ms(times_s):
+    arr = np.array(times_s, dtype=float) * 1000.0
+    return {
+        'mean': float(arr.mean()),
+        'std': float(arr.std()),
+        'median': float(np.median(arr)),
+        'min': float(arr.min()),
+        'max': float(arr.max()),
+    }
+
+
+def collect_bench_batches(loader, n_batches):
+    """Grab up to n_batches (imgs, masks) from the loader on CPU, skipping all-ignored masks."""
+    batches = []
+    for imgs, masks in loader:
+        if (masks.squeeze(1) != 255).sum() == 0:
+            continue
+        batches.append((imgs, masks))
+        if len(batches) >= n_batches:
+            break
+    if not batches:
+        raise RuntimeError("Could not collect any valid batch for benchmarking.")
+    return batches
+
+
+def benchmark_inference(model, imgs_cpu, device, warmup, iters):
+    """Time forward passes and record peak GPU memory (weights + activations) in eval mode / no_grad."""
+    model.eval()
+    model.zero_grad(set_to_none=True)
+    imgs = imgs_cpu.to(device)
+
+    _reset_peak(device)
+    weights_mb = _allocated_mb(device)
+
+    times = []
+    with torch.no_grad():
+        for _ in range(warmup):
+            model(imgs)
+        _sync(device)
+        for _ in range(iters):
+            _sync(device)
+            t0 = time.perf_counter()
+            model(imgs)
+            _sync(device)
+            times.append(time.perf_counter() - t0)
+
+    peak = _peak_mb(device)
+    stats = _time_stats_ms(times)
+    del imgs
+    return {
+        'batch_size': int(imgs_cpu.shape[0]),
+        'warmup_iters': warmup,
+        'timed_iters': iters,
+        'inference_time_per_batch_ms': stats,
+        'inference_time_per_sample_ms_mean': stats['mean'] / imgs_cpu.shape[0],
+        'inference_peak_gpu_mem_mb': peak,
+        'allocated_before_inference_mb': weights_mb,
+    }
+
+
+def benchmark_training(model, criterion, batches, device, lr, warmup, steps):
+    """Run a few optimisation steps; record peak GPU memory (weights + grads + optimizer state + activations)."""
+    model.train()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
+    optimizer.zero_grad(set_to_none=True)
+
+    _reset_peak(device)
+    allocated_before = _allocated_mb(device)
+
+    times = []
+    for i in range(warmup + steps):
+        imgs, masks = batches[i % len(batches)]
+        imgs = imgs.to(device)
+        masks = masks.to(device)
+
+        _sync(device)
+        t0 = time.perf_counter()
+        optimizer.zero_grad()
+        outputs = model(imgs)
+        targets = masks.squeeze(1)
+        loss = criterion(outputs, targets.long())
+        if loss.numel() != 1:
+            loss = loss.mean()
+        loss.backward()
+        optimizer.step()
+        _sync(device)
+        if i >= warmup:
+            times.append(time.perf_counter() - t0)
+
+    peak = _peak_mb(device)
+
+    # Release grads / optimizer state so the next measurement starts clean
+    optimizer.zero_grad(set_to_none=True)
+    del optimizer, outputs, loss, imgs, masks
+    _reset_peak(device)
+
+    return {
+        'trainable_params': get_number_of_trainable_parameters(model),
+        'learning_rate': lr,
+        'warmup_steps': warmup,
+        'timed_steps': steps,
+        'train_step_time_ms': _time_stats_ms(times),
+        'train_peak_gpu_mem_mb': peak,
+        'allocated_before_training_mb': allocated_before,
+    }
+
+
+def run_benchmark(args, device, model_names):
+    seed = list(args.seeds)[0]
+    args.torch_seed = seed
+    criterion = build_criterion(args, device)
+
+    logger.info(f"Bench mode: seed={seed}, models={model_names}, batch_size={args.batch_size}")
+    if device.type != 'cuda':
+        logger.warning(f"Device is '{device.type}': GPU peak-memory numbers are only available on CUDA (reported as null).")
+
+    # Only the train split is needed: one fixed batch for inference + a few batches for training steps.
+    set_seed(seed)
+    train_loader = get_loader(args.data_path, DatasetType.TRAIN.value, args)
+    n_needed = max(1, min(args.bench_warmup + args.bench_train_steps, 8))
+    batches = collect_bench_batches(train_loader, n_needed)
+    inference_batch = batches[0][0]
+
+    results = {}
+    for model_name in model_names:
+        logger.info(f"\n{'#'*80}\nBenchmarking {model_name}\n{'#'*80}")
+        entry = {'model_name': model_name}
+        model = None
+        try:
+            set_seed(seed)
+            _reset_peak(device)
+            model = build_model(model_name, args, device).to(device)
+            entry['num_total_params'] = get_total_parameters(model)
+
+            # 1) Inference first, on a fresh model (no grads / optimizer state resident)
+            entry['inference'] = benchmark_inference(
+                model, inference_batch, device, args.bench_warmup, args.bench_infer_steps)
+            logger.info(f"{model_name} inference: "
+                        f"{entry['inference']['inference_time_per_batch_ms']['mean']:.2f} ms/batch, "
+                        f"peak mem {entry['inference']['inference_peak_gpu_mem_mb']} MB")
+
+            # 2) Training. Frozen-encoder warm-up phase and fine-tune phase mirror train_single_model.
+            two_phase = model_name in ATTENTION_BASED_MODELS and args.prithvi_finetune_ratio is not None
+            if two_phase:
+                phases = [('phase_1_frozen_prithvi', False, args.learning_rate),
+                          ('phase_2_finetune_prithvi', True, args.learning_rate * 0.1)]
+            else:
+                phases = [('end_to_end', None, args.learning_rate)]
+
+            train_phases = {}
+            for phase_name, prithvi_trainable, lr in phases:
+                if prithvi_trainable is not None:
+                    model.change_prithvi_trainability(prithvi_trainable)
+                train_phases[phase_name] = benchmark_training(
+                    model, criterion, batches, device, lr, args.bench_warmup, args.bench_train_steps)
+                logger.info(f"{model_name} train [{phase_name}]: "
+                            f"peak mem {train_phases[phase_name]['train_peak_gpu_mem_mb']} MB, "
+                            f"{train_phases[phase_name]['train_step_time_ms']['mean']:.2f} ms/step")
+
+            peaks = [p['train_peak_gpu_mem_mb'] for p in train_phases.values() if p['train_peak_gpu_mem_mb'] is not None]
+            entry['training'] = {
+                'train_peak_gpu_mem_mb': max(peaks) if peaks else None,  # max over phases
+                'phases': train_phases,
+            }
+            entry['error'] = None
+        except torch.cuda.OutOfMemoryError as e:
+            logger.error(f"{model_name}: CUDA OOM during benchmark")
+            entry['error'] = f"CUDA OOM: {e}"
+        except Exception as e:  # keep going with the remaining models
+            logger.exception(f"{model_name}: benchmark failed")
+            entry['error'] = f"{type(e).__name__}: {e}"
+        finally:
+            del model
+            _reset_peak(device)
+
+        results[model_name] = entry
+
+    meta = {
+        'timestamp': datetime.now().isoformat(timespec='seconds'),
+        'seed': seed,
+        'batch_size': args.batch_size,
+        'loss_func': args.loss_func,
+        'device': str(device),
+        'gpu_name': torch.cuda.get_device_name(device) if device.type == 'cuda' else None,
+        'torch_version': torch.__version__,
+        'python_version': platform.python_version(),
+        'warmup_iters': args.bench_warmup,
+        'train_steps': args.bench_train_steps,
+        'infer_steps': args.bench_infer_steps,
+        'precision': 'fp32 (autocast disabled, same as training loop)',
+        'notes': {
+            'memory': 'torch.cuda.max_memory_allocated (MB, 1 MB = 2^20 bytes); includes model weights. Excludes the CUDA context and allocator cache.',
+            'inference': 'eval mode, torch.no_grad, fixed batch, synchronized timing; run before training on a freshly built model.',
+            'training': 'forward + loss + backward + AdamW step; train_peak_gpu_mem_mb is the max over phases.',
+        },
+    }
+    return {'meta': meta, 'results': results}
+
+
 def main(args):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     device = torch.device('mps') if torch.backends.mps.is_available() else device
@@ -577,6 +832,28 @@ def main(args):
 
     seeds = list(args.seeds)
     seeds_tag = '-'.join(str(s) for s in seeds)
+
+    args.num_classes = 2
+    args.in_channels = 6
+
+    if args.prithvi_finetune_ratio == 0:
+        args.prithvi_finetune_ratio = None
+
+    all_model_names = ['unet', 'prithvi', 'prithvi_unet']
+    model_names = all_model_names if args.model_name is None else [args.model_name]
+
+    if args.bench_mode:
+        bench = run_benchmark(args, device, model_names)
+        if args.bench_output:
+            bench_file = args.bench_output
+        else:
+            bench_dir = os.path.join('.', 'logs', args.version)
+            bench_file = os.path.join(bench_dir, f"BENCH_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json")
+        os.makedirs(os.path.dirname(os.path.abspath(bench_file)), exist_ok=True)
+        with open(bench_file, 'w') as f:
+            json.dump(bench, f, indent=4, default=float)
+        logger.info(f"\nBenchmark results saved to: {bench_file}")
+        return
 
     if args.loss_func == "tversky":
         base_log_dir = f'./logs/{args.version}/Bolivia_{args.epochs}E_{args.loss_func.upper()}_A{args.tv_alpha}_B{args.tv_beta}_G{args.tv_gamma}_E{args.epochs}_seeds_{seeds_tag}'
@@ -586,15 +863,6 @@ def main(args):
         base_log_dir = f'./logs/{args.version}/Bolivia_{args.epochs}E_{args.loss_func.upper()}_{args.version}_seeds_{seeds_tag}'
 
     os.makedirs(base_log_dir, exist_ok=True)
-    
-    args.num_classes = 2
-    args.in_channels = 6
-
-    if args.prithvi_finetune_ratio == 0:
-        args.prithvi_finetune_ratio = None
-
-    all_model_names = ['unet', 'prithvi', 'prithvi_unet']
-    model_names = all_model_names if args.model_name is None else [args.model_name]
 
     logger.info(f"Model/s to be trained: {model_names}")
     logger.info(f"Seeds: {seeds}")

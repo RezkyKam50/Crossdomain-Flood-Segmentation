@@ -32,7 +32,6 @@ logger = logging.getLogger(__name__)
 NUM_CLASSES = 2
 IN_CHANNELS = 6
 
-# Same layout as data_loading/sen1_multimodal.py
 WATER_OCCUR_DIR = 'data/JRCWaterHand'
 
 seeds = [12, 21, 48, 80, 124]
@@ -45,7 +44,6 @@ MODEL_DISPLAY_NAMES = {
 
 
 def get_models_paths(seed):
-    """Returns the checkpoint paths for a given seed."""
     base = './logs/Table_11_12_13'
     return {
         'unet': f'{base}/Bolivia_100E_TVERSKY_A0.3_B0.7_G0.75_E100_seeds_12-21-48-80-124/seed_{seed}/unet/models/model_final.pt',
@@ -118,13 +116,7 @@ def load_model(model_type, model_path, device, weights_path):
     return model
 
 
-# ----------------------------------------------------------------------------
-# Permanent water handling
-# ----------------------------------------------------------------------------
-
 def load_permanent_water_mask(data_path, identifier):
-    """Loads the JRC water occurrence raster and returns a boolean (H, W) mask
-    that is True where the pixel has any permanent-water occurrence (> 0)."""
     water_path = os.path.join(data_path, WATER_OCCUR_DIR, f"{identifier}_JRCWaterHand.tif")
     if not os.path.exists(water_path):
         raise ValueError(f"Water occurrence file not found: {water_path}")
@@ -136,9 +128,6 @@ def load_permanent_water_mask(data_path, identifier):
 
 
 def subtract_permanent_water(prediction, ground_truth, pw_mask):
-    """Removes permanent water from the flood class of BOTH the prediction and
-    the ground truth (flood pixels over permanent water become non-flood).
-    No-data pixels (255 / -1) in the ground truth are left untouched."""
     prediction = prediction.squeeze().copy()
     ground_truth = ground_truth.squeeze().copy()
 
@@ -146,10 +135,6 @@ def subtract_permanent_water(prediction, ground_truth, pw_mask):
     ground_truth[pw_mask & (ground_truth == 1)] = 0
     return prediction, ground_truth
 
-
-# ----------------------------------------------------------------------------
-# Metrics
-# ----------------------------------------------------------------------------
 
 def accumulate_confusion_matrix(prediction, ground_truth, ignore_index=255):
     prediction = prediction.squeeze()
@@ -191,10 +176,6 @@ def calculate_metrics_from_confusion(metrics_dict):
         'Avg_ACC': Avg_ACC
     }
 
-
-# ----------------------------------------------------------------------------
-# Visualization helpers
-# ----------------------------------------------------------------------------
 
 PERCENTILES = (0.1, 99.9)
 NO_DATA_FLOAT = 255
@@ -313,10 +294,6 @@ def stack_vertically(images, gap_size=5):
     return result
 
 
-# ----------------------------------------------------------------------------
-# Results table (mean±std across seeds only)
-# ----------------------------------------------------------------------------
-
 def format_config_from_path(model_path):
     m = re.search(r'TVERSKY_A([\d.]+?)_B([\d.]+?)_G([\d.]+?)(?=_|/|$)', model_path)
     if m:
@@ -326,7 +303,6 @@ def format_config_from_path(model_path):
 
 
 def build_results_table(per_seed_results, seeds, model_names, header_title):
-    """Builds a table with one row per model, reporting mean±std across seeds."""
     header = ['Experiment', header_title, 'Config']
     rows = []
 
@@ -419,10 +395,6 @@ def log_table(header, rows):
     logger.info(sep)
 
 
-# ----------------------------------------------------------------------------
-# Data listing
-# ----------------------------------------------------------------------------
-
 def load_data_from_txt(data_path, split):
     txt_path = os.path.join(data_path, 'splits', f'flood_{split}_data.txt')
     data_files = []
@@ -452,7 +424,6 @@ def main():
 
     model_names = ['unet', 'prithvi_unet', 'prithvi']
 
-    # per_seed_results[model][seed] = result dict
     per_seed_results = {m: {} for m in model_names}
 
     for seed in seeds:
@@ -514,8 +485,6 @@ def main():
                         continue
                     per_image_metrics[model_type][metric_name].append(value)
 
-            # ---- Visualizations (only for the first seed, and never when
-            #      --substract_pw is set) ----
             if seed == seeds[0] and not args.substract_pw:
                 input_to_stored = enhance_input_for_visualization(image)
 
@@ -550,7 +519,6 @@ def main():
                 final_image = Image.fromarray(final_image)
                 final_image.save(os.path.join(args.output_path, f'{filename}.png'))
 
-        # ---- Aggregate this seed ----
         for model_type in model_names:
             metrics = calculate_metrics_from_confusion(confusion_matrices[model_type])
             std_metrics = {
@@ -580,7 +548,6 @@ def main():
                 'subtract_pw': bool(args.substract_pw),
             }
 
-    # ---- Final summary across seeds ----
     logger.info('\n' + '=' * 60)
     logger.info('OVERALL RESULTS ACROSS SEEDS'
                 + (' (permanent water subtracted)' if args.substract_pw else ''))
@@ -610,7 +577,6 @@ def main():
 
     logger.info("=" * 60)
 
-    # Save per-seed JSON
     json_output_path = os.path.join(args.output_path, 'metrics_results_per_seed.json')
     with open(json_output_path, 'w') as f:
         json.dump({
@@ -622,7 +588,6 @@ def main():
         }, f, indent=4)
     logger.info(f'Metrics saved to: {json_output_path}')
 
-    # Build mean±std table (one row per model)
     region = 'Bolivia' if args.split == 'bolivia' else args.split.capitalize()
     header_title = f"{region}\nFlood IoU\n(PW subtracted)" if args.substract_pw else f"{region}\nFlood IoU"
     header, rows = build_results_table(per_seed_results, seeds, model_names, header_title)
