@@ -1,1 +1,1 @@
-python exp/train.py --bench_mode --batch_size 4
+python exp/train.py --bench_mode --batch_size 12
